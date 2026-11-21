@@ -122,6 +122,7 @@
 #include "wine/list.h"
 #include "wine/debug.h"
 #include "unix_private.h"
+#include "sealed.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(file);
 WINE_DECLARE_DEBUG_CHANNEL(winediag);
@@ -4329,6 +4330,32 @@ static void remove_trailing_backslash( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *
     nt_name->Buffer[len - 1] = 0;
 }
 
+/* Obelisk: the files of the game's installation that are sealed on disk,
+ * and whose plaintext its Game session keeps for it (see sealed.h). */
+static struct sealed_files sealed_files;
+static pthread_once_t sealed_files_once = PTHREAD_ONCE_INIT;
+
+static void load_sealed_files(void)
+{
+    sealed_load( &sealed_files, getenv( "WINE_OBELISK_SEALED" ), getenv( "WINE_OBELISK_UNSEALED" ) );
+    if (sealed_files.count)
+        TRACE( "%u files of %s have their plaintext in %s\n", sealed_files.count,
+               debugstr_a(sealed_files.sealed), debugstr_a(sealed_files.unsealed) );
+}
+
+/* replace the unix name of a sealed file with the name of its plaintext; helper for get_nt_and_unix_names */
+static void unseal_unix_name( char **unix_name )
+{
+    char *plain;
+
+    pthread_once( &sealed_files_once, load_sealed_files );
+    if (!sealed_files.count) return;  /* no game of this kind: nothing more is done */
+    if (!(plain = sealed_lookup( &sealed_files, *unix_name ))) return;
+    TRACE( "%s -> %s\n", debugstr_a(*unix_name), debugstr_a(plain) );
+    free( *unix_name );
+    *unix_name = plain;
+}
+
 /***********************************************************************
  *           get_nt_and_unix_names
  *
@@ -4382,6 +4409,8 @@ NTSTATUS get_nt_and_unix_names( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *nt_name
     if (!status || status == STATUS_NO_SUCH_FILE)
     {
         remove_trailing_backslash( attr, nt_name );
+        /* an existing file opened as it is: the only way a program reads a sealed one */
+        if (!status && disposition == FILE_OPEN) unseal_unix_name( unix_name_ret );
         TRACE( "%s -> ret %x nt %s unix %s\n", debugstr_us(orig),
                status, debugstr_us(attr->ObjectName), debugstr_a(*unix_name_ret) );
     }
