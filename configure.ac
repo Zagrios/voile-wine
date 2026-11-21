@@ -2424,6 +2424,8 @@ esac
 dnl *** Check for modules to disable by default
 
 enable_vcruntime140_1=${enable_vcruntime140_1:-x86_64,arm64ec}
+dnl Obelisk: the Xbox GDK runtime, whose games are 64-bit only
+enable_xgameruntime=${enable_xgameruntime:-x86_64,arm64ec}
 
 if test -n "$PE_ARCHS"
 then
@@ -3522,6 +3524,7 @@ WINE_CONFIG_MAKEFILE(dlls/xaudio2_7/tests)
 WINE_CONFIG_MAKEFILE(dlls/xaudio2_8)
 WINE_CONFIG_MAKEFILE(dlls/xaudio2_8/tests)
 WINE_CONFIG_MAKEFILE(dlls/xaudio2_9)
+WINE_CONFIG_MAKEFILE(dlls/xgameruntime)
 WINE_CONFIG_MAKEFILE(dlls/xinput1_1)
 WINE_CONFIG_MAKEFILE(dlls/xinput1_2)
 WINE_CONFIG_MAKEFILE(dlls/xinput1_3)
