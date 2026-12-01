@@ -3184,6 +3184,9 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, BOOL suspend, 
         }
     }
 
+    /* from here on the thread runs user code: abort_thread() must keep its stacks */
+    InterlockedExchange( &ntdll_get_thread_data()->unstarted, 0 );
+
     ctx = (CONTEXT *)((ULONG_PTR)context.Rsp & ~15) - 1;
     *ctx = context;
     ctx->ContextFlags = CONTEXT_FULL;

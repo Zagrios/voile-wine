@@ -116,6 +116,8 @@ struct ntdll_thread_data
     PRTL_THREAD_START_ROUTINE start;         /* thread entry point */
     void                     *param;         /* thread entry point parameter */
     void                     *jmp_buf;       /* setjmp buffer for exception handling */
+    LONG                      unstarted;     /* has run no user code yet */
+    TEB                      *next_killed;   /* next killed thread whose TEB and stacks wait to be freed */
 };
 
 C_ASSERT( sizeof(struct ntdll_thread_data) <= sizeof(((TEB *)0)->GdiTebBatch) );

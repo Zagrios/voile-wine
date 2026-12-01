@@ -85,6 +85,7 @@ WINE_DECLARE_DEBUG_CHANNEL(threadname);
 pthread_key_t teb_key = 0;
 
 static LONG nb_threads = 1;
+static TEB *killed_threads;  /* killed threads whose TEB and stacks wait to be freed */
 
 static inline int get_unix_exit_code( NTSTATUS status )
 {
@@ -1136,6 +1137,7 @@ static void start_thread( TEB *teb )
     thread_data->syscall_table = KeServiceDescriptorTable;
     thread_data->syscall_trace = TRACE_ON(syscall);
     thread_data->pthread_id = pthread_self();
+    thread_data->unstarted = 1;
     pthread_setspecific( teb_key, teb );
     server_init_thread( thread_data->start, &suspend );
     signal_start_thread( thread_data->start, thread_data->param, suspend, teb );
@@ -1334,6 +1336,27 @@ NTSTATUS WINAPI NtCreateThread( HANDLE *handle, ACCESS_MASK access, OBJECT_ATTRI
 }
 
 /***********************************************************************
+ *           free_killed_threads
+ *
+ * Free the TEB and stacks of the threads abort_thread() queued.
+ */
+static void free_killed_threads(void)
+{
+    TEB *teb = InterlockedExchangePointer( (void **)&killed_threads, NULL );
+
+    while (teb)
+    {
+        struct ntdll_thread_data *thread_data = (struct ntdll_thread_data *)&teb->GdiTebBatch;
+        TEB *next = thread_data->next_killed;
+
+        /* it holds no lock and is on its way out of pthread_exit() */
+        pthread_join( thread_data->pthread_id, NULL );
+        virtual_free_teb( teb );
+        teb = next;
+    }
+}
+
+/***********************************************************************
  *              NtCreateThreadEx   (NTDLL.@)
  */
 NTSTATUS WINAPI GPT_IMPORT(NtCreateThreadEx)( HANDLE *handle, ACCESS_MASK access, OBJECT_ATTRIBUTES *attr,
@@ -1429,6 +1452,8 @@ NTSTATUS WINAPI GPT_IMPORT(NtCreateThreadEx)( HANDLE *handle, ACCESS_MASK access
 
     pthread_sigmask( SIG_BLOCK, &server_block_set, &sigset );
 
+    free_killed_threads();
+
     if ((status = virtual_alloc_teb( &teb ))) goto done;
 
     if ((status = init_thread_stack( teb, get_zero_bits_limit( zero_bits ), stack_reserve, stack_commit )))
@@ -1499,8 +1524,20 @@ GPT_ABI_WRAPPER( NtCreateThreadEx );
  */
 void abort_thread( int status )
 {
+    struct ntdll_thread_data *thread_data = ntdll_get_thread_data();
+    TEB *next;
+
     pthread_sigmask( SIG_BLOCK, &server_block_set, NULL );
     if (InterlockedDecrement( &nb_threads ) <= 0) abort_process( status );
+
+    /* A thread killed before it ran any user code has no wait entry on its stack and holds
+     * no lock, so the next thread that starts or exits can free its TEB and stacks. Any
+     * other killed thread keeps them: its stack may still be on ntdll's wait lists. */
+    if (InterlockedExchange( &thread_data->unstarted, 0 ))
+    {
+        do thread_data->next_killed = next = killed_threads;
+        while (InterlockedCompareExchangePointer( (void **)&killed_threads, NtCurrentTeb(), next ) != next);
+    }
     pthread_exit_wrapper( status );
 }
 
@@ -1525,6 +1562,8 @@ static DECLSPEC_NORETURN void exit_thread( int status )
     pthread_sigmask( SIG_BLOCK, &server_block_set, NULL );
 
     if (InterlockedDecrement( &nb_threads ) <= 0) exit_process( status );
+
+    free_killed_threads();
 
     if ((teb = InterlockedExchangePointer( &prev_teb, NtCurrentTeb() )))
     {
