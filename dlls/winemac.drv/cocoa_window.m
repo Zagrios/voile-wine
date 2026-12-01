@@ -2224,25 +2224,54 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
     - (void) postKey:(uint16_t)keyCode
              pressed:(BOOL)pressed
            modifiers:(NSUInteger)modifiers
-               event:(NSEvent*)theEvent
+                time:(NSTimeInterval)time
     {
         macdrv_event* event;
-        CGEventRef cgevent;
         WineApplicationController* controller = [WineApplicationController sharedController];
 
         event = macdrv_create_event(pressed ? KEY_PRESS : KEY_RELEASE, self);
         event->key.keycode   = keyCode;
         event->key.modifiers = modifiers;
-        event->key.time_ms   = [controller ticksForEventTime:[theEvent timestamp]];
-
-        if ((cgevent = [theEvent CGEvent]))
-            controller.keyboardType = CGEventGetIntegerValueField(cgevent, kCGKeyboardEventKeyboardType);
+        event->key.time_ms   = [controller ticksForEventTime:time];
 
         [queue postEvent:event];
 
         macdrv_release_event(event);
 
         [controller noteKey:keyCode pressed:pressed];
+    }
+
+    - (void) postKey:(uint16_t)keyCode
+             pressed:(BOOL)pressed
+           modifiers:(NSUInteger)modifiers
+               event:(NSEvent*)theEvent
+    {
+        CGEventRef cgevent;
+
+        if ((cgevent = [theEvent CGEvent]))
+        {
+            [WineApplicationController sharedController].keyboardType =
+                CGEventGetIntegerValueField(cgevent, kCGKeyboardEventKeyboardType);
+        }
+
+        [self postKey:keyCode pressed:pressed modifiers:modifiers time:[theEvent timestamp]];
+    }
+
+    // Tells the client that every key and modifier it holds down went up,
+    // when their release goes to another app.  Caps Lock is a state, not a
+    // key held.
+    - (void) releasePressedKeys
+    {
+        WineApplicationController* controller = [WineApplicationController sharedController];
+        NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+        uint16_t keyCode;
+
+        lastModifierFlags &= NX_ALPHASHIFTMASK;
+        for (keyCode = 0; keyCode < 128; keyCode++)
+        {
+            if ([controller isKeyPressed:keyCode])
+                [self postKey:keyCode pressed:FALSE modifiers:lastModifierFlags time:now];
+        }
     }
 
     - (void) postKeyEvent:(NSEvent *)theEvent
@@ -3131,6 +3160,9 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
         /* CrossOver Hack #18896: don't return here based on causing_becomeKeyWindow */
 
+        if ([NSApp isActive])
+            [controller obeliskOverlayDidUncover];
+
         [controller windowGotFocus:self];
     }
 
@@ -3241,6 +3273,8 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
         if (causing_becomeKeyWindow) return;
         if ([[WineApplicationController sharedController] temporarilyIgnoreResignEventsForDialog]) return;
+        /* Under Obelisk's overlay the game keeps the foreground. */
+        if ([[WineApplicationController sharedController] yieldToObeliskOverlay:self]) return;
 
         event = macdrv_create_event(WINDOW_LOST_FOCUS, self);
         [queue postEvent:event];

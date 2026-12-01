@@ -104,6 +104,7 @@
     - (void) updateFullscreen;
 
     - (void) postKeyEvent:(NSEvent *)theEvent;
+    - (void) releasePressedKeys;
     - (void) postBroughtForwardEvent;
 
     - (WineWindow*) ancestorWineWindow;

@@ -18,6 +18,8 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+#include <notify.h>
+
 #import "cocoa_app.h"
 #import "cocoa_cursorclipping.h"
 #import "cocoa_event.h"
@@ -47,6 +49,15 @@ static NSString* const WineActivatingAppConfigDirKey = @"ActivatingAppConfigDir"
 // fires while we have the displays captured: we get the key instead, and
 // tell Obelisk of it.
 static NSString* const ObeliskOverlayKeyNotification = @"com.zagrios.obelisk.overlayKey";
+
+// Obelisk keeps the state of this Darwin notification while it runs: its own
+// pid in the high half, and in the low half the pid of the app its game
+// overlay covers, zero for none.  It writes the state before the overlay
+// takes the keyboard, so we read it as we lose it: covered, we are not an app
+// the user left.  The game is not told, and stays in view under the overlay:
+// told, a game in exclusive fullscreen minimizes itself.  Obelisk posts the
+// notification when its overlay closes and leaves us behind another app.
+static const char ObeliskOverlayNotification[] = "com.zagrios.obelisk.overlay";
 
 /* CW Hack 22310, 24199 */
 // WineExternalQuitRequestNotification is sent on the distributed notification center when an app
@@ -125,6 +136,7 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
     - (void) setupObservations;
     - (void) applicationDidBecomeActive:(NSNotification *)notification;
+    - (void) applicationDidResignActive:(NSNotification *)notification;
     - (void) handleApplicationShouldTerminateReply:(BOOL)reply;  /* CW Hack 22310 */
 
     static void PerformRequest(void *info);
@@ -199,6 +211,9 @@ static NSString* WineLocalizedString(unsigned int stringID)
             latentDisplayModes = [[NSMutableDictionary alloc] init];
 
             windowsBeingDragged = [[NSMutableSet alloc] init];
+
+            obeliskOverlayToken = NOTIFY_TOKEN_INVALID;
+            clipHeldForObeliskOverlay = CGRectNull;
 
             if (!requests || !requestsManipQueue || !eventQueues || !eventQueuesLock ||
                 !keyWindows || !originalDisplayModes || !latentDisplayModes)
@@ -815,9 +830,11 @@ static NSString* WineLocalizedString(unsigned int stringID)
         }
     }
 
+    // Under Obelisk's overlay the game stays in view, at the levels of an
+    // active app.
     - (void) adjustWindowLevels
     {
-        [self adjustWindowLevels:[NSApp isActive]];
+        [self adjustWindowLevels:[NSApp isActive] || underObeliskOverlay];
     }
 
     - (void) updateFullscreenWindows
@@ -1260,6 +1277,94 @@ static NSString* WineLocalizedString(unsigned int stringID)
         self.applicationIcon = nsimage;
     }
 
+    // The state of an Obelisk that runs, zero without one: a state Obelisk
+    // left as it died says nothing.
+    - (uint64_t) obeliskOverlayState
+    {
+        uint64_t state = 0;
+        pid_t obelisk;
+
+        if (notify_get_state(obeliskOverlayToken, &state) != NOTIFY_STATUS_OK)
+            return 0;
+        obelisk = (pid_t)(state >> 32);
+        if (obelisk <= 0 || (kill(obelisk, 0) && errno != EPERM))
+            return 0;
+        return state;
+    }
+
+    // Whether the state says Obelisk's overlay is over us.
+    - (BOOL) coveredByObeliskOverlay
+    {
+        return (pid_t)(uint32_t)[self obeliskOverlayState] == getpid();
+    }
+
+    // Whether Obelisk's overlay has the keyboard over us.  As it takes it
+    // from window, the game gives up the pointer, and the keys it holds go
+    // up: their release goes to the overlay.
+    - (BOOL) yieldToObeliskOverlay:(WineWindow*)window
+    {
+        NSWindow* other;
+
+        if (underObeliskOverlay) return TRUE;
+        if (![self coveredByObeliskOverlay]) return FALSE;
+
+        if (self.clippingCursor)
+        {
+            CGRect rect = clipCursorHandler.cursorClipRect;
+            if ([self stopClippingCursor])
+                clipHeldForObeliskOverlay = rect;
+        }
+        underObeliskOverlay = TRUE;
+
+        [self releaseMouseCapture];
+
+        if ([window isKindOfClass:[WineWindow class]])
+            [window releasePressedKeys];
+        for (other in [NSApp windows])
+        {
+            if ([other isKindOfClass:[WineWindow class]])
+                [(WineWindow*)other releasePressedKeys];
+        }
+        self.lastFlagsChanged = nil;
+
+        lastTargetWindow = nil;
+        [self updateCursor:FALSE];
+
+        return TRUE;
+    }
+
+    // The overlay is no longer over us.  In front, the game has its pointer
+    // back.  Behind another app, it goes to the background as it would have
+    // when we resigned.
+    - (void) obeliskOverlayDidUncover
+    {
+        CGRect rect = clipHeldForObeliskOverlay;
+
+        if (!underObeliskOverlay) return;
+        underObeliskOverlay = FALSE;
+        clipHeldForObeliskOverlay = CGRectNull;
+
+        if (![NSApp isActive])
+        {
+            [self adjustWindowLevels:NO];
+            [self applicationDidResignActive:nil];
+            return;
+        }
+
+        if (!CGRectIsNull(rect))
+            [self startClippingCursor:rect];
+        forceNextMouseMoveAbsolute = TRUE;
+        [self updateCursor:TRUE];
+    }
+
+    // Obelisk posted that its overlay closed and left us behind another app,
+    // or an app ended, which may be Obelisk under its overlay.
+    - (void) obeliskOverlayDidLeave
+    {
+        if (underObeliskOverlay && ![self coveredByObeliskOverlay])
+            [self obeliskOverlayDidUncover];
+    }
+
     // Gives the displays back, at their desktop modes. The game's modes are
     // latent: becoming active again sets them and captures the displays.
     - (void) releaseDisplaysUntilActive
@@ -1322,6 +1427,10 @@ static NSString* WineLocalizedString(unsigned int stringID)
     - (BOOL) setCursorPosition:(CGPoint)pos
     {
         BOOL ret;
+
+        // The pointer is the overlay's.
+        if (underObeliskOverlay)
+            return TRUE;
 
         if ([windowsBeingDragged count])
             ret = FALSE;
@@ -1388,6 +1497,13 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
     - (BOOL) startClippingCursor:(CGRect)rect
     {
+        // Under Obelisk's overlay, the clip waits for the game's turn.
+        if (underObeliskOverlay)
+        {
+            clipHeldForObeliskOverlay = rect;
+            return TRUE;
+        }
+
         if (!clipCursorHandler) {
             if (use_confinement_cursor_clipping && [WineConfinementClipCursorHandler isAvailable])
                 clipCursorHandler = [[WineConfinementClipCursorHandler alloc] init];
@@ -1410,6 +1526,8 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
     - (BOOL) stopClippingCursor
     {
+        clipHeldForObeliskOverlay = CGRectNull;
+
         if (!self.clippingCursor)
             return TRUE;
 
@@ -1515,6 +1633,11 @@ static NSString* WineLocalizedString(unsigned int stringID)
         WineWindow* targetWindow;
         BOOL drag = [anEvent type] != NSEventTypeMouseMoved;
         BOOL overOtherWindow = FALSE;
+
+        // While the displays are captured, we stay the active app under
+        // Obelisk's overlay, and the moves over it still come to us.
+        if (underObeliskOverlay)
+            return;
 
         if ([windowsBeingDragged count])
             targetWindow = nil;
@@ -2088,7 +2211,11 @@ static NSString* WineLocalizedString(unsigned int stringID)
             {
                 if (!anEvent.isARepeat)
                 {
-                    [self releaseDisplaysUntilActive];
+                    // An Obelisk that keeps the overlay's state shows it over
+                    // the captured displays; one that does not has to become
+                    // the active app, which it can only once they are free.
+                    if (![self obeliskOverlayState])
+                        [self releaseDisplaysUntilActive];
                     [[NSDistributedNotificationCenter defaultCenter]
                         postNotificationName:ObeliskOverlayKeyNotification
                                       object:nil
@@ -2214,6 +2341,16 @@ static NSString* WineLocalizedString(unsigned int stringID)
                selector:@selector(releaseMouseCapture)
                    name:NSMenuDidBeginTrackingNotification
                  object:nil];
+
+        notify_register_dispatch(ObeliskOverlayNotification, &obeliskOverlayToken,
+                                 dispatch_get_main_queue(), ^(int token){
+            [self obeliskOverlayDidLeave];
+        });
+
+        [wsnc addObserver:self
+                 selector:@selector(obeliskOverlayDidLeave)
+                     name:NSWorkspaceDidTerminateApplicationNotification
+                   object:nil];
 
         [dnc        addObserver:self
                        selector:@selector(releaseMouseCapture)
@@ -2346,6 +2483,7 @@ static NSString* WineLocalizedString(unsigned int stringID)
         NSDictionary *userInfo;
 
         if ([NSApp isActive]) return;  /* Nothing to do. */
+        if (underObeliskOverlay) return;  /* The overlay keeps the keyboard. */
 
         if (!ignore ||
             ![NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
@@ -2603,6 +2741,8 @@ static NSString* WineLocalizedString(unsigned int stringID)
         NSNumber* displayID;
         NSDictionary* modesToRealize = [latentDisplayModes autorelease];
 
+        [self obeliskOverlayDidUncover];
+
         latentDisplayModes = [[NSMutableDictionary alloc] init];
         for (displayID in modesToRealize)
         {
@@ -2656,6 +2796,10 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
         [self invalidateGotFocusEvents];
 
+        // Under Obelisk's overlay the game keeps the foreground, and the
+        // displays stay its own.
+        if (underObeliskOverlay) return;
+
         if (!temporarilyIgnoreResignEventsForDialog)
         {
             event = macdrv_create_event(APP_DEACTIVATED, nil);
@@ -2670,8 +2814,8 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
         [self releaseMouseCapture];
 
-        // Another app shows over our fullscreen windows, such as Obelisk's
-        // game overlay: it can only while the displays are free.
+        // Another app can only become the active one, and show over our
+        // fullscreen windows, while the displays are free.
         if (!temporarilyIgnoreResignEventsForDialog)
             [self releaseDisplaysUntilActive];
     }
@@ -2763,7 +2907,8 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
     - (void)applicationWillResignActive:(NSNotification *)notification
     {
-        [self adjustWindowLevels:NO];
+        // Our windows keep their levels under Obelisk's overlay.
+        [self adjustWindowLevels:[self yieldToObeliskOverlay:(WineWindow*)[NSApp keyWindow]]];
     }
 
 /***********************************************************************

@@ -78,6 +78,10 @@ enum {
     BOOL displaysTemporarilyUncapturedForDialog;
     BOOL temporarilyIgnoreResignEventsForDialog;
 
+    int obeliskOverlayToken;
+    BOOL underObeliskOverlay;
+    CGRect clipHeldForObeliskOverlay;
+
     NSArray*    cursorFrames;
     int         cursorFrame;
     NSTimer*    cursorTimer;
@@ -130,9 +134,12 @@ enum {
     - (double) ticksForEventTime:(NSTimeInterval)eventTime;
 
     - (void) windowGotFocus:(WineWindow*)window;
+    - (BOOL) yieldToObeliskOverlay:(WineWindow*)window;
+    - (void) obeliskOverlayDidUncover;
 
     - (BOOL) waitUntilQueryDone:(bool*)done timeout:(NSDate*)timeout processEvents:(BOOL)processEvents;
 
+    - (BOOL) isKeyPressed:(uint16_t)keyCode;
     - (void) noteKey:(uint16_t)keyCode pressed:(BOOL)pressed;
 
     - (void) window:(WineWindow*)window isBeingDragged:(BOOL)dragged;
