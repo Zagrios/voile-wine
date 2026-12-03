@@ -1137,7 +1137,7 @@ static void start_thread( TEB *teb )
     thread_data->syscall_table = KeServiceDescriptorTable;
     thread_data->syscall_trace = TRACE_ON(syscall);
     thread_data->pthread_id = pthread_self();
-    thread_data->unstarted = 1;
+    thread_data->unstarted = TRUE;
     pthread_setspecific( teb_key, teb );
     server_init_thread( thread_data->start, &suspend );
     signal_start_thread( thread_data->start, thread_data->param, suspend, teb );
@@ -1342,7 +1342,10 @@ NTSTATUS WINAPI NtCreateThread( HANDLE *handle, ACCESS_MASK access, OBJECT_ATTRI
  */
 static void free_killed_threads(void)
 {
-    TEB *teb = InterlockedExchangePointer( (void **)&killed_threads, NULL );
+    TEB *teb;
+
+    if (!ReadPointerAcquire( (void **)&killed_threads )) return;
+    teb = InterlockedExchangePointer( (void **)&killed_threads, NULL );
 
     while (teb)
     {
@@ -1533,8 +1536,9 @@ void abort_thread( int status )
     /* A thread killed before it ran any user code has no wait entry on its stack and holds
      * no lock, so the next thread that starts or exits can free its TEB and stacks. Any
      * other killed thread keeps them: its stack may still be on ntdll's wait lists. */
-    if (InterlockedExchange( &thread_data->unstarted, 0 ))
+    if (thread_data->unstarted)
     {
+        thread_data->unstarted = FALSE;
         do thread_data->next_killed = next = killed_threads;
         while (InterlockedCompareExchangePointer( (void **)&killed_threads, NtCurrentTeb(), next ) != next);
     }

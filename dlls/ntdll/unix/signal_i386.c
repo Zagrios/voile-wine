@@ -2503,7 +2503,7 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, BOOL suspend, 
     }
 
     /* from here on the thread runs user code: abort_thread() must keep its stacks */
-    InterlockedExchange( &ntdll_get_thread_data()->unstarted, 0 );
+    ntdll_get_thread_data()->unstarted = FALSE;
 
     ctx = (CONTEXT *)((ULONG_PTR)context.Esp & ~3) - 1;
     *ctx = context;

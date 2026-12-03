@@ -401,7 +401,7 @@ static void invoke_system_apc( const union apc_call *call, union apc_result *res
     memset( result, 0, sizeof(*result) );
 
     /* a system APC may take locks: abort_thread() must no longer free this thread's stacks */
-    if (call->type != APC_NONE) InterlockedExchange( &ntdll_get_thread_data()->unstarted, 0 );
+    if (call->type != APC_NONE) ntdll_get_thread_data()->unstarted = FALSE;
 
     switch (call->type)
     {
