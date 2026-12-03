@@ -178,6 +178,13 @@ static struct monitor virtual_monitor =
     .rc_work.bottom = 768,
 };
 
+/* An Obelisk switch: set and not "0", as winemac.drv reads it */
+static BOOL obelisk_switch( const char *name )
+{
+    const char *env = getenv( name );
+    return env && *env && *env != '0';
+}
+
 /* the various registry keys that are used to store parameters */
 enum parameter_key
 {
@@ -5844,7 +5851,6 @@ void sysparams_init(void)
     pthread_mutexattr_t attr;
     HKEY hkey, appkey = 0;
     DWORD len;
-    const char *env;
 
     static const WCHAR oneW[] = {'1',0};
     static const WCHAR x11driverW[] = {'\\','X','1','1',' ','D','r','i','v','e','r',0};
@@ -5945,8 +5951,7 @@ void sysparams_init(void)
         emulate_modeset = IS_OPTION_TRUE( buffer[0] );
 
     /* Obelisk turns mode emulation on for a game without touching its prefix */
-    if ((env = getenv( "WINE_OBELISK_EMULATE_MODES" )) && *env && *env != '0')
-        emulate_modeset = TRUE;
+    if (obelisk_switch( "WINE_OBELISK_EMULATE_MODES" )) emulate_modeset = TRUE;
 
 #undef IS_OPTION_TRUE
 
