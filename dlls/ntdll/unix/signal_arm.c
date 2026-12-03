@@ -1130,6 +1130,9 @@ void init_syscall_frame( LPTHREAD_START_ROUTINE entry, void *arg, BOOL suspend, 
         wait_suspend( &context );
     }
 
+    /* from here on the thread runs user code: abort_thread() must keep its stacks */
+    ntdll_get_thread_data()->unstarted = FALSE;
+
     ctx = (CONTEXT *)((ULONG_PTR)context.Sp & ~15) - 1;
     *ctx = context;
     ctx->ContextFlags = CONTEXT_FULL;
