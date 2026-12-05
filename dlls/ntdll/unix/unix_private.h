@@ -99,6 +99,15 @@ static inline BOOL is_arm64ec(void)
 }
 
 /* thread private data, stored in NtCurrentTeb()->GdiTebBatch */
+/* Obelisk: the most replies a thread may leave unread in its reply pipe, the deferred closes' and the event pool
+ * batch's: each is a union generic_reply of 64 bytes without data. On the Linux engine the reply pipe is a macOS pipe,
+ * which holds 512 bytes until a write needs more, and does not grow while the pipes of the whole Mac use 16 MB: the
+ * next reply's write then fails with EAGAIN and wineserver ends the thread, with the locks it holds ("reply write:
+ * Resource temporarily unavailable", the error of ELDEN RING NIGHTREIGN's frozen online sessions while this was 16,
+ * 2026-12-05). 8 replies fill those 512 bytes. */
+#define MAX_UNREAD_REPLIES 8
+#define MAX_PENDING_REPLIES MAX_UNREAD_REPLIES
+
 struct ntdll_thread_data
 {
     void                     *cpu_data[16];  /* 1d4/02f0 reserved for CPU-specific data */
@@ -118,6 +127,8 @@ struct ntdll_thread_data
     void                     *jmp_buf;       /* setjmp buffer for exception handling */
     BOOL                      unstarted;     /* has run no user code yet; only its own thread uses it */
     TEB                      *next_killed;   /* next killed thread whose TEB and stacks wait to be freed */
+    unsigned int              pending_count; /* requests sent without reading their replies yet (deferred close) */
+    obj_handle_t              pending_handles[MAX_PENDING_REPLIES]; /* the handles those requests close, oldest first */
 };
 
 C_ASSERT( sizeof(struct ntdll_thread_data) <= sizeof(((TEB *)0)->GdiTebBatch) );
@@ -227,6 +238,10 @@ extern ULONG_PTR redirect_arm64ec_rva( void *module, ULONG_PTR rva, const IMAGE_
 extern void start_server( BOOL debug );
 
 extern unsigned int server_call_unlocked( void *req_ptr );
+extern unsigned int server_send_request( void *req_ptr );
+extern unsigned int server_wait_reply( void *req_ptr );
+extern BOOL server_close_handle_deferred( HANDLE handle );
+extern BOOL server_close_is_pending( HANDLE handle );
 extern void server_enter_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigset );
 extern void server_leave_uninterrupted_section( pthread_mutex_t *mutex, sigset_t *sigset );
 extern unsigned int server_select( const union select_op *select_op, data_size_t size, UINT flags,
@@ -403,7 +418,8 @@ extern NTSTATUS wow64_wine_spawnvp( void *args );
 
 extern void dbg_init(void);
 
-extern void close_inproc_sync( HANDLE handle );
+extern BOOL close_inproc_sync( HANDLE handle );
+extern BOOL forget_own_event( HANDLE handle );
 
 extern NTSTATUS call_user_apc_dispatcher( CONTEXT *context_ptr, unsigned int flags, ULONG_PTR arg1, ULONG_PTR arg2,
                                           ULONG_PTR arg3, PNTAPCFUNC func, NTSTATUS status );

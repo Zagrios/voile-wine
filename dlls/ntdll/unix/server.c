@@ -282,6 +282,137 @@ static inline unsigned int wait_reply( struct __server_request_info *req )
 }
 
 
+/* Obelisk: closes sent without waiting for their replies (server_close_handle_deferred). A handle stays here until the
+ * thread that closes it has read the reply, that is until the server has surely closed it: until then another thread
+ * may still see the handle as open, and its in-process sync must not be cached again (get_inproc_sync). */
+#define DEFERRED_CLOSE_SLOTS 256
+static LONG deferred_close_handles[DEFERRED_CLOSE_SLOTS];
+static LONG deferred_close_count;
+
+static BOOL deferred_close_add( obj_handle_t handle )
+{
+    unsigned int i;
+
+    for (i = 0; i < DEFERRED_CLOSE_SLOTS; i++)
+    {
+        if (!deferred_close_handles[i] && !InterlockedCompareExchange( &deferred_close_handles[i], handle, 0 ))
+        {
+            InterlockedIncrement( &deferred_close_count );
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static void deferred_close_remove( obj_handle_t handle )
+{
+    unsigned int i;
+
+    for (i = 0; i < DEFERRED_CLOSE_SLOTS; i++)
+    {
+        if (deferred_close_handles[i] == handle &&
+            InterlockedCompareExchange( &deferred_close_handles[i], 0, handle ) == handle)
+        {
+            InterlockedDecrement( &deferred_close_count );
+            return;
+        }
+    }
+}
+
+/***********************************************************************
+ *           server_close_is_pending
+ *
+ * Whether a close of this handle may not have reached the server yet.
+ */
+BOOL server_close_is_pending( HANDLE handle )
+{
+    obj_handle_t h = wine_server_obj_handle( handle );
+    unsigned int i;
+
+    if (!ReadNoFence( &deferred_close_count )) return FALSE;
+    for (i = 0; i < DEFERRED_CLOSE_SLOTS; i++)
+        if (ReadNoFence( &deferred_close_handles[i] ) == h) return TRUE;
+    return FALSE;
+}
+
+/***********************************************************************
+ *           server_drain_pending_replies
+ *
+ * Read the replies of this thread's deferred closes. They come first in the reply pipe: the server answers a thread's
+ * requests in order. Signals must be blocked, as for any server call.
+ */
+static void server_drain_pending_replies(void)
+{
+    struct ntdll_thread_data *data = ntdll_get_thread_data();
+    unsigned int i;
+
+    for (i = 0; i < data->pending_count; i++)
+    {
+        union generic_reply reply;
+
+        read_reply_data( &reply, sizeof(reply) );
+        /* close_handle has no reply data */
+        if (reply.reply_header.reply_size) server_protocol_error( "deferred close: %u bytes of reply data\n",
+                                                                  reply.reply_header.reply_size );
+        if (reply.reply_header.error)
+            WARN( "deferred close of %#x: status %#x\n", data->pending_handles[i], reply.reply_header.error );
+        deferred_close_remove( data->pending_handles[i] );
+    }
+    data->pending_count = 0;
+}
+
+/***********************************************************************
+ *           server_close_handle_deferred
+ *
+ * Send close_handle for a handle known to be open and closable (an unnamed event of NtCreateEvent's own) without
+ * waiting for the reply; returns FALSE when the caller must close it the usual way. Signals must be blocked.
+ */
+C_ASSERT( MAX_UNREAD_REPLIES * sizeof(union generic_reply) <= 512 );
+
+BOOL server_close_handle_deferred( HANDLE handle )
+{
+    struct ntdll_thread_data *data = ntdll_get_thread_data();
+    obj_handle_t h = wine_server_obj_handle( handle );
+    unsigned int ret;
+
+    if (data->pending_count >= MAX_PENDING_REPLIES) server_drain_pending_replies();
+    if (!deferred_close_add( h )) return FALSE;
+
+    SERVER_START_REQ( close_handle )
+    {
+        req->handle = h;
+        ret = send_request( &__req );
+    }
+    SERVER_END_REQ;
+    if (ret)
+    {
+        deferred_close_remove( h );
+        return FALSE;
+    }
+    data->pending_handles[data->pending_count++] = h;
+    return TRUE;
+}
+
+
+/***********************************************************************
+ *           server_send_request / server_wait_reply
+ *
+ * The two halves of server_call_unlocked, for a caller that sends several requests before reading their replies
+ * (create_event batches): it must read one reply per request sent, in order, before any other server call. Signals
+ * must be blocked.
+ */
+unsigned int server_send_request( void *req_ptr )
+{
+    server_drain_pending_replies();
+    return send_request( req_ptr );
+}
+
+unsigned int server_wait_reply( void *req_ptr )
+{
+    return wait_reply( req_ptr );
+}
+
+
 /***********************************************************************
  *           server_call_unlocked
  */
@@ -290,6 +421,7 @@ unsigned int server_call_unlocked( void *req_ptr )
     struct __server_request_info * const req = req_ptr;
     unsigned int ret;
 
+    if (ntdll_get_thread_data()->pending_count) server_drain_pending_replies();
     if ((ret = send_request( req ))) return ret;
     return wait_reply( req );
 }
@@ -1922,6 +2054,7 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE 
     if (options & DUPLICATE_CLOSE_SOURCE)
     {
         fd = remove_fd_from_cache( source );
+        forget_own_event( source );
         close_inproc_sync( source );
     }
 
@@ -1984,6 +2117,7 @@ NTSTATUS WINAPI GPT_IMPORT(NtClose)( HANDLE handle )
     sigset_t sigset;
     HANDLE port;
     unsigned int ret;
+    BOOL own_event, cached_event;
     int fd;
 
     if (HandleToLong( handle ) >= ~5 && HandleToLong( handle ) <= ~0)
@@ -1996,14 +2130,24 @@ NTSTATUS WINAPI GPT_IMPORT(NtClose)( HANDLE handle )
     /* always remove the cached fd; if the server request fails we'll just
      * retrieve it again */
     fd = remove_fd_from_cache( handle );
-    close_inproc_sync( handle );
 
-    SERVER_START_REQ( close_handle )
+    /* Obelisk: an unnamed event of NtCreateEvent's own that the app never duplicated with DUPLICATE_CLOSE_SOURCE nor
+     * flagged is open and closable, so its close cannot fail: send it without waiting for the reply, which this
+     * thread reads before its next request. Games that create an event per job otherwise wait for wineserver at each
+     * CloseHandle (ELDEN RING NIGHTREIGN's main thread: about 1,600 a second, 2026-11-29). */
+    own_event = forget_own_event( handle );
+    cached_event = close_inproc_sync( handle );
+    if (own_event && cached_event && server_close_handle_deferred( handle ))
+        ret = STATUS_SUCCESS;
+    else
     {
-        req->handle = wine_server_obj_handle( handle );
-        ret = wine_server_call( req );
+        SERVER_START_REQ( close_handle )
+        {
+            req->handle = wine_server_obj_handle( handle );
+            ret = wine_server_call( req );
+        }
+        SERVER_END_REQ;
     }
-    SERVER_END_REQ;
 
     server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
 

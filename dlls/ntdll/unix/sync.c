@@ -780,7 +780,12 @@ static NTSTATUS get_inproc_sync( HANDLE handle, enum inproc_sync_type desired_ty
                 server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
                 return ret;
             }
-            sync = cache_inproc_sync( handle, stack );
+            /* Obelisk: while a deferred close of this handle may not have reached the server
+             * (server_close_handle_deferred), the server may have answered for the object being closed, whose sync
+             * must not outlive its handle in the cache. A handle that create_event returns is new: the server gives
+             * a value again only once it processed its close. */
+            if (server_close_is_pending( handle )) sync = stack;
+            else sync = cache_inproc_sync( handle, stack );
         }
         server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
     }
@@ -821,19 +826,22 @@ extern NTSTATUS check_signal_access( struct inproc_sync *sync )
     return STATUS_OBJECT_TYPE_MISMATCH;
 }
 
-/* caller must hold fd_cache_mutex */
-void close_inproc_sync( HANDLE handle )
+/* caller must hold fd_cache_mutex; returns whether the handle had a cached event sync */
+BOOL close_inproc_sync( HANDLE handle )
 {
     struct inproc_sync *cache;
+    BOOL event = FALSE;
 
-    if (inproc_device_fd < 0) return;
+    if (inproc_device_fd < 0) return FALSE;
     if ((cache = get_cached_inproc_sync( handle )))
     {
+        event = (cache->type == INPROC_SYNC_EVENT);
         cache->closed = 1;
         /* once for the reference we just grabbed, and once for the handle */
         release_inproc_sync( cache );
         release_inproc_sync( cache );
     }
+    return event;
 }
 
 static NTSTATUS inproc_release_semaphore( HANDLE handle, ULONG count, ULONG *prev_count )
@@ -1178,6 +1186,119 @@ GPT_ABI_WRAPPER( NtReleaseSemaphore );
 
 #endif
 
+/* Obelisk: games that create an event per job (ELDEN RING NIGHTREIGN's main thread: about 1,600 a second, 2026-11-29)
+ * waited for wineserver twice per event, at its creation and at its close, holding fd_cache_mutex each time. For the
+ * plain events (unnamed, not inheritable, no security descriptor, all access), NtCreateEvent now hands out events it
+ * created ahead, EVENT_POOL_BATCH at a time with the requests sent back to back and their replies read after, so it
+ * waits for the server once per batch; and NtClose sends the close of such an event without waiting for its reply
+ * (server_close_handle_deferred). A process starts batching after EVENT_POOL_AFTER plain events, so one that creates a
+ * few keeps them created one at a time. Only with ntsync: msync (the macOS engine) keeps the usual path. A batch is no
+ * more requests than the replies a thread may leave unread (MAX_UNREAD_REPLIES). */
+#define EVENT_POOL_BATCH MAX_UNREAD_REPLIES
+#define EVENT_POOL_AFTER 64
+
+struct event_pool
+{
+    HANDLE       handles[EVENT_POOL_BATCH];
+    unsigned int count;
+};
+
+/* [0] auto-reset, [1] manual-reset events, created unsignaled; under fd_cache_mutex, as plain_events_created */
+static struct event_pool event_pools[2];
+static unsigned int plain_events_created;
+
+/* the handles of the plain events NtCreateEvent returned and nothing has closed, flagged or moved since */
+#define OWN_EVENT_HANDLES (INPROC_SYNC_CACHE_ENTRIES * INPROC_SYNC_CACHE_BLOCK_SIZE)
+static LONG own_event_bits[OWN_EVENT_HANDLES / 32];
+
+static BOOL is_plain_event( ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr )
+{
+    if (inproc_device_fd < 0 || do_msync()) return FALSE;
+    if (access != EVENT_ALL_ACCESS) return FALSE;
+    if (!attr) return TRUE;
+    /* kernelbase passes OBJ_OPENIF for unnamed events too, where it means nothing */
+    return !attr->ObjectName && !attr->RootDirectory && !attr->SecurityDescriptor &&
+           !(attr->Attributes & ~(OBJ_OPENIF | OBJ_CASE_INSENSITIVE));
+}
+
+static BOOL own_event_index( HANDLE handle, unsigned int *index )
+{
+    if (!handle || is_pseudo_handle( handle )) return FALSE;
+    *index = (wine_server_obj_handle( handle ) >> 2) - 1;
+    return *index < OWN_EVENT_HANDLES;
+}
+
+static void mark_own_event( HANDLE handle )
+{
+    unsigned int index;
+
+    if (own_event_index( handle, &index )) InterlockedOr( &own_event_bits[index / 32], 1u << (index % 32) );
+}
+
+/***********************************************************************
+ *              forget_own_event
+ *
+ * Unflags a handle as a plain event of NtCreateEvent's own: returns whether it was one. Called when the handle is
+ * closed, closed by a duplication, or may change flags.
+ */
+BOOL forget_own_event( HANDLE handle )
+{
+    unsigned int index;
+    LONG bit;
+
+    if (!own_event_index( handle, &index )) return FALSE;
+    bit = 1u << (index % 32);
+    if (!(ReadNoFence( &own_event_bits[index / 32] ) & bit)) return FALSE;
+    return (InterlockedAnd( &own_event_bits[index / 32], ~bit ) & bit) != 0;
+}
+
+/* Sends EVENT_POOL_BATCH create_event requests, then reads the replies and their in-process syncs in order: the server
+ * answers a thread's requests in order and sends each sync before its reply, and fd_cache_mutex keeps other threads
+ * off the fd socket meanwhile. Caller holds fd_cache_mutex in an uninterrupted section. */
+static void fill_event_pool( struct event_pool *pool, BOOL manual, struct object_attributes *objattr, data_size_t len )
+{
+    struct __server_request_info reqs[EVENT_POOL_BATCH];
+    unsigned int i, sent;
+
+    for (sent = 0; sent < EVENT_POOL_BATCH; sent++)
+    {
+        struct __server_request_info *r = &reqs[sent];
+        struct create_event_request *req = &r->u.req.create_event_request;
+
+        memset( &r->u.req, 0, sizeof(r->u.req) );
+        r->u.req.request_header.req = REQ_create_event;
+        r->data_count = 0;
+        r->reply_data = NULL;
+        req->access = EVENT_ALL_ACCESS;
+        req->manual_reset = manual;
+        req->initial_state = 0;
+        wine_server_add_data( r, objattr, len );
+        if (server_send_request( r )) break;
+    }
+
+    for (i = 0; i < sent; i++)
+    {
+        const struct create_event_reply *reply = &reqs[i].u.reply.create_event_reply;
+        struct inproc_sync stack;
+        obj_handle_t fd_handle;
+        HANDLE handle;
+
+        if (server_wait_reply( &reqs[i] )) continue;
+        handle = wine_server_ptr_handle( reply->handle );
+        if (reply->inproc_type)
+        {
+            stack.refcount = 1;
+            stack.fd = wine_server_receive_fd( &fd_handle );
+            assert( wine_server_ptr_handle(fd_handle) == handle );
+            stack.access = reply->access;
+            stack.type = reply->inproc_type;
+            stack.closed = 0;
+            release_inproc_sync( cache_inproc_sync( handle, &stack ) );
+        }
+        pool->handles[pool->count++] = handle;
+    }
+}
+
 /**************************************************************************
  *              NtCreateEvent (NTDLL.@)
  */
@@ -1190,6 +1311,7 @@ NTSTATUS WINAPI GPT_IMPORT(NtCreateEvent)( HANDLE *handle, ACCESS_MASK access, c
     struct inproc_sync stack;
     obj_handle_t fd_handle;
     sigset_t sigset;
+    BOOL plain, pooled = FALSE;
 
     TRACE( "access %#x, name %s, type %u, state %u\n", access,
            attr ? debugstr_us(attr->ObjectName) : "(null)", type, state );
@@ -1198,37 +1320,61 @@ NTSTATUS WINAPI GPT_IMPORT(NtCreateEvent)( HANDLE *handle, ACCESS_MASK access, c
     if (type != NotificationEvent && type != SynchronizationEvent) return STATUS_INVALID_PARAMETER;
     if ((ret = alloc_object_attributes( attr, &objattr, &len ))) return ret;
 
+    plain = is_plain_event( access, attr );
+
     /* The reply brings the event's in-process sync, which get_inproc_sync() would otherwise fetch at the first use:
      * received and cached under fd_cache_mutex, as there. */
     server_enter_uninterrupted_section( &fd_cache_mutex, &sigset );
-    SERVER_START_REQ( create_event )
+    if (plain)
     {
-        req->access = access;
-        req->manual_reset = (type == NotificationEvent);
-        req->initial_state = state;
-        wine_server_add_data( req, objattr, len );
-        ret = wine_server_call( req );
-        *handle = wine_server_ptr_handle( reply->handle );
-        if (reply->inproc_type)
+        struct event_pool *pool = &event_pools[type == NotificationEvent];
+
+        if (!pool->count && ++plain_events_created > EVENT_POOL_AFTER)
+            fill_event_pool( pool, type == NotificationEvent, objattr, len );
+        if (pool->count)
         {
-            stack.refcount = 1;
-            if (do_msync()) stack.fd = reply->shm_idx;
-            else
-            {
-                stack.fd = wine_server_receive_fd( &fd_handle );
-                assert( wine_server_ptr_handle(fd_handle) == *handle );
-            }
-            stack.access = reply->access;
-            stack.type = reply->inproc_type;
-            stack.closed = 0;
-            /* the cache keeps the handle's reference; an uncached sync goes at once */
-            release_inproc_sync( cache_inproc_sync( *handle, &stack ) );
+            *handle = pool->handles[--pool->count];
+            pooled = TRUE;
+            ret = STATUS_SUCCESS;
         }
     }
-    SERVER_END_REQ;
+    if (!pooled)
+    {
+        SERVER_START_REQ( create_event )
+        {
+            req->access = access;
+            req->manual_reset = (type == NotificationEvent);
+            req->initial_state = state;
+            wine_server_add_data( req, objattr, len );
+            ret = wine_server_call( req );
+            *handle = wine_server_ptr_handle( reply->handle );
+            if (reply->inproc_type)
+            {
+                stack.refcount = 1;
+                if (do_msync()) stack.fd = reply->shm_idx;
+                else
+                {
+                    stack.fd = wine_server_receive_fd( &fd_handle );
+                    assert( wine_server_ptr_handle(fd_handle) == *handle );
+                }
+                stack.access = reply->access;
+                stack.type = reply->inproc_type;
+                stack.closed = 0;
+                /* the cache keeps the handle's reference; an uncached sync goes at once */
+                release_inproc_sync( cache_inproc_sync( *handle, &stack ) );
+            }
+        }
+        SERVER_END_REQ;
+    }
     server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
 
     free( objattr );
+    if (plain && !ret)
+    {
+        mark_own_event( *handle );
+        /* a pooled event was created unsignaled */
+        if (pooled && state) NtSetEvent( *handle, NULL );
+    }
     return ret;
 }
 
