@@ -775,16 +775,19 @@ static NTSTATUS get_inproc_sync( HANDLE handle, enum inproc_sync_type desired_ty
         server_enter_uninterrupted_section( &fd_cache_mutex, &sigset );
         if (!(sync = get_cached_inproc_sync( handle )))
         {
+            /* Obelisk: while a deferred close of this handle may not have reached the server
+             * (server_close_handle_deferred), the server may answer for the object being closed, whose sync must not
+             * outlive its handle in the cache. Asked before the request: deferred closes are sent and recorded under
+             * fd_cache_mutex, so one not pending now reached the server before the request does. A handle that
+             * create_event returns is new: the server gives a value again only once it processed its close. */
+            BOOL close_pending = server_close_is_pending( handle );
+
             if ((ret = get_server_inproc_sync( handle, stack )))
             {
                 server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
                 return ret;
             }
-            /* Obelisk: while a deferred close of this handle may not have reached the server
-             * (server_close_handle_deferred), the server may have answered for the object being closed, whose sync
-             * must not outlive its handle in the cache. A handle that create_event returns is new: the server gives
-             * a value again only once it processed its close. */
-            if (server_close_is_pending( handle )) sync = stack;
+            if (close_pending) sync = stack;
             else sync = cache_inproc_sync( handle, stack );
         }
         server_leave_uninterrupted_section( &fd_cache_mutex, &sigset );
@@ -1186,11 +1189,11 @@ GPT_ABI_WRAPPER( NtReleaseSemaphore );
 
 #endif
 
-/* Obelisk: games that create an event per job (ELDEN RING NIGHTREIGN's main thread: about 1,600 a second, 2026-11-29)
- * waited for wineserver twice per event, at its creation and at its close, holding fd_cache_mutex each time. For the
- * plain events (unnamed, not inheritable, no security descriptor, all access), NtCreateEvent now hands out events it
- * created ahead, EVENT_POOL_BATCH at a time with the requests sent back to back and their replies read after, so it
- * waits for the server once per batch; and NtClose sends the close of such an event without waiting for its reply
+/* Obelisk: games that create an event per job, more than a thousand a second on one thread, waited for wineserver
+ * twice per event, at its creation and at its close, holding fd_cache_mutex each time. For the plain events (unnamed,
+ * not inheritable, no security descriptor, all access), NtCreateEvent now hands out events it created ahead,
+ * EVENT_POOL_BATCH at a time with the requests sent back to back and their replies read after, so it waits for the
+ * server once per batch; and NtClose sends the close of such an event without waiting for its reply
  * (server_close_handle_deferred). A process starts batching after EVENT_POOL_AFTER plain events, so one that creates a
  * few keeps them created one at a time. Only with ntsync: msync (the macOS engine) keeps the usual path. A batch is no
  * more requests than the replies a thread may leave unread (MAX_UNREAD_REPLIES). */
@@ -1257,33 +1260,32 @@ BOOL forget_own_event( HANDLE handle )
  * off the fd socket meanwhile. Caller holds fd_cache_mutex in an uninterrupted section. */
 static void fill_event_pool( struct event_pool *pool, BOOL manual, struct object_attributes *objattr, data_size_t len )
 {
-    struct __server_request_info reqs[EVENT_POOL_BATCH];
-    unsigned int i, sent;
+    unsigned int i, sent, ret;
 
     for (sent = 0; sent < EVENT_POOL_BATCH; sent++)
     {
-        struct __server_request_info *r = &reqs[sent];
-        struct create_event_request *req = &r->u.req.create_event_request;
-
-        memset( &r->u.req, 0, sizeof(r->u.req) );
-        r->u.req.request_header.req = REQ_create_event;
-        r->data_count = 0;
-        r->reply_data = NULL;
-        req->access = EVENT_ALL_ACCESS;
-        req->manual_reset = manual;
-        req->initial_state = 0;
-        wine_server_add_data( r, objattr, len );
-        if (server_send_request( r )) break;
+        SERVER_START_REQ( create_event )
+        {
+            req->access = EVENT_ALL_ACCESS;
+            req->manual_reset = manual;
+            req->initial_state = 0;
+            wine_server_add_data( req, objattr, len );
+            ret = server_send_request( req );
+        }
+        SERVER_END_REQ;
+        if (ret) break;
     }
 
     for (i = 0; i < sent; i++)
     {
-        const struct create_event_reply *reply = &reqs[i].u.reply.create_event_reply;
+        struct __server_request_info r;
+        const struct create_event_reply *reply = &r.u.reply.create_event_reply;
         struct inproc_sync stack;
         obj_handle_t fd_handle;
         HANDLE handle;
 
-        if (server_wait_reply( &reqs[i] )) continue;
+        r.reply_data = NULL;  /* create_event has no reply data */
+        if (server_wait_reply( &r )) continue;
         handle = wine_server_ptr_handle( reply->handle );
         if (reply->inproc_type)
         {

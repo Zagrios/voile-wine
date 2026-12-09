@@ -362,20 +362,34 @@ static void server_drain_pending_replies(void)
 }
 
 /***********************************************************************
+ *           server_forget_deferred_closes
+ *
+ * For a thread that dies without reading the replies of its deferred closes. The server kills a thread by closing its
+ * pipes, without processing or answering the requests left in them, so reading the replies would only find the end of
+ * the pipe; and none of these closes can be processed after that, so other threads may cache their handles again.
+ */
+void server_forget_deferred_closes(void)
+{
+    struct ntdll_thread_data *data = ntdll_get_thread_data();
+    unsigned int i;
+
+    for (i = 0; i < data->pending_count; i++) deferred_close_remove( data->pending_handles[i] );
+    data->pending_count = 0;
+}
+
+/***********************************************************************
  *           server_close_handle_deferred
  *
  * Send close_handle for a handle known to be open and closable (an unnamed event of NtCreateEvent's own) without
  * waiting for the reply; returns FALSE when the caller must close it the usual way. Signals must be blocked.
  */
-C_ASSERT( MAX_UNREAD_REPLIES * sizeof(union generic_reply) <= 512 );
-
 BOOL server_close_handle_deferred( HANDLE handle )
 {
     struct ntdll_thread_data *data = ntdll_get_thread_data();
     obj_handle_t h = wine_server_obj_handle( handle );
     unsigned int ret;
 
-    if (data->pending_count >= MAX_PENDING_REPLIES) server_drain_pending_replies();
+    if (data->pending_count >= MAX_UNREAD_REPLIES) server_drain_pending_replies();
     if (!deferred_close_add( h )) return FALSE;
 
     SERVER_START_REQ( close_handle )
@@ -2134,7 +2148,7 @@ NTSTATUS WINAPI GPT_IMPORT(NtClose)( HANDLE handle )
     /* Obelisk: an unnamed event of NtCreateEvent's own that the app never duplicated with DUPLICATE_CLOSE_SOURCE nor
      * flagged is open and closable, so its close cannot fail: send it without waiting for the reply, which this
      * thread reads before its next request. Games that create an event per job otherwise wait for wineserver at each
-     * CloseHandle (ELDEN RING NIGHTREIGN's main thread: about 1,600 a second, 2026-11-29). */
+     * CloseHandle, more than a thousand times a second. */
     own_event = forget_own_event( handle );
     cached_event = close_inproc_sync( handle );
     if (own_event && cached_event && server_close_handle_deferred( handle ))

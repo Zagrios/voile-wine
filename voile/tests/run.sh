@@ -8,10 +8,12 @@
 # runtime built from these sources (Voile's build/stage/bin/wine) and
 # x86_64-w64-mingw32-clang is on the PATH (Voile's build/toolchain/llvm-mingw).
 # They use the prefix of WINEPREFIX. xgameruntime-sign-in.c is not among them:
-# it signs an account in to Xbox, and is run by hand. event-pool-replies runs
-# with the pipes of the whole Mac held to 512 bytes (pipe-budget); it tests the
-# event pool only where there is one, with ntsync: when WINE runs the program
-# on the Linux engine.
+# it signs an account in to Xbox, and is run by hand. event-pool-replies tests
+# the event pool only where there is one, with ntsync: when WINE runs the
+# program on the Linux engine.
+#
+# PIPE_BUDGET=1 also runs pipe-budget, and event-pool-replies under it: it
+# holds the pipes of the whole Mac, other programs' too, to 512 bytes meanwhile.
 set -euo pipefail
 tests="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
@@ -23,10 +25,12 @@ for test in xbox-host-wire sealed-files; do
 done
 
 # The replies a thread may leave unread fit a macOS pipe that cannot grow.
-if [[ "$(uname)" == Darwin ]]; then
+pipe_budget=
+if [[ "${PIPE_BUDGET:-}" == 1 && "$(uname)" == Darwin ]]; then
     cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -o "$work/pipe-budget" "$tests/pipe-budget.c"
     replies="$(sed -n 's/^#define MAX_UNREAD_REPLIES \([0-9]*\)$/\1/p' "$tests/../../dlls/ntdll/unix/unix_private.h")"
     "$work/pipe-budget" --replies "$replies"
+    pipe_budget="$work/pipe-budget"
 fi
 
 if [[ -z "${WINE:-}" ]]; then
@@ -39,9 +43,11 @@ export WINEDEBUG="${WINEDEBUG:--all}"
 "${mingw[@]}" -o "$work/xgameruntime-threading.exe" "$tests/xgameruntime-threading.c"
 "$WINE" "$work/xgameruntime-threading.exe"
 
-if [[ "$(uname)" == Darwin ]]; then
-    "${mingw[@]}" -o "$work/event-pool-replies.exe" "$tests/event-pool-replies.c"
-    "$work/pipe-budget" "$WINE" "$work/event-pool-replies.exe"
+"${mingw[@]}" -o "$work/event-pool-replies.exe" "$tests/event-pool-replies.c"
+if [[ -n "$pipe_budget" ]]; then
+    "$pipe_budget" "$WINE" "$work/event-pool-replies.exe"
+else
+    "$WINE" "$work/event-pool-replies.exe"
 fi
 
 # A game whose program and library are sealed: their plaintext in one folder,

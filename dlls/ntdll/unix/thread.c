@@ -1531,6 +1531,7 @@ void abort_thread( int status )
     TEB *next;
 
     pthread_sigmask( SIG_BLOCK, &server_block_set, NULL );
+    server_forget_deferred_closes();
     if (InterlockedDecrement( &nb_threads ) <= 0) abort_process( status );
 
     /* A thread killed before it ran any user code has no wait entry on its stack and holds

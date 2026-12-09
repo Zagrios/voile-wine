@@ -1,7 +1,7 @@
 /* The pipes of the Linux engine are macOS pipes: one holds 512 bytes until a write needs more, and cannot grow while
  * the pipes of the whole Mac use 16 MB. A Wine thread that leaves 16 replies unread in its reply pipe is then ended by
  * wineserver ("reply write: Resource temporarily unavailable"), and its process freezes behind the locks it held: the
- * error and the freeze of ELDEN RING NIGHTREIGN's online sessions (2026-12-05).
+ * error and the freeze a game's online sessions met.
  *
  *   pipe-budget --replies N   checks that, once the budget is used up, a new pipe still takes N replies of 64 bytes
  *                             (union generic_reply) without a reader: N is MAX_UNREAD_REPLIES of
