@@ -45,7 +45,6 @@ static int use_up_budget(void)
     static char fill[65536];
     int pipes = 0;
 
-    memset(fill, 'b', sizeof fill);
     while (takes(1024) > 512)
     {
         int p[2];

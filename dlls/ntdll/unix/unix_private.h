@@ -126,8 +126,9 @@ struct ntdll_thread_data
     void                     *jmp_buf;       /* setjmp buffer for exception handling */
     BOOL                      unstarted;     /* has run no user code yet; only its own thread uses it */
     TEB                      *next_killed;   /* next killed thread whose TEB and stacks wait to be freed */
-    unsigned int              pending_count; /* requests sent without reading their replies yet (deferred close) */
-    obj_handle_t              pending_handles[MAX_UNREAD_REPLIES]; /* the handles those requests close, oldest first */
+    unsigned int              pending_count; /* deferred closes sent without reading their replies yet */
+    unsigned short            pending_slots[MAX_UNREAD_REPLIES]; /* their deferred_close_handles slots, oldest first */
+    unsigned int              unread_requests; /* requests of server_send_request whose replies are not read yet */
 };
 
 C_ASSERT( sizeof(struct ntdll_thread_data) <= sizeof(((TEB *)0)->GdiTebBatch) );
@@ -238,7 +239,7 @@ extern void start_server( BOOL debug );
 
 extern unsigned int server_call_unlocked( void *req_ptr );
 extern unsigned int server_send_request( void *req_ptr );
-extern unsigned int server_wait_reply( void *req_ptr );
+extern void server_read_replies( union generic_reply *replies, unsigned int count );
 extern BOOL server_close_handle_deferred( HANDLE handle );
 extern BOOL server_close_is_pending( HANDLE handle );
 extern void server_forget_deferred_closes(void);
@@ -419,7 +420,7 @@ extern NTSTATUS wow64_wine_spawnvp( void *args );
 extern void dbg_init(void);
 
 extern BOOL close_inproc_sync( HANDLE handle );
-extern BOOL forget_own_event( HANDLE handle );
+extern void unmark_plain_event( HANDLE handle );
 
 extern NTSTATUS call_user_apc_dispatcher( CONTEXT *context_ptr, unsigned int flags, ULONG_PTR arg1, ULONG_PTR arg2,
                                           ULONG_PTR arg3, PNTAPCFUNC func, NTSTATUS status );

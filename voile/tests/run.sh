@@ -19,15 +19,16 @@ tests="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+host_cc=(cc -std=gnu11 -O1 -g -Wall -Wextra -Werror)
 for test in xbox-host-wire sealed-files; do
-    cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -pthread -o "$work/$test" "$tests/$test.c"
+    "${host_cc[@]}" -pthread -o "$work/$test" "$tests/$test.c"
     "$work/$test"
 done
 
 # The replies a thread may leave unread fit a macOS pipe that cannot grow.
 pipe_budget=
 if [[ "${PIPE_BUDGET:-}" == 1 && "$(uname)" == Darwin ]]; then
-    cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -o "$work/pipe-budget" "$tests/pipe-budget.c"
+    "${host_cc[@]}" -o "$work/pipe-budget" "$tests/pipe-budget.c"
     replies="$(sed -n 's/^#define MAX_UNREAD_REPLIES \([0-9]*\)$/\1/p' "$tests/../../dlls/ntdll/unix/unix_private.h")"
     "$work/pipe-budget" --replies "$replies"
     pipe_budget="$work/pipe-budget"
@@ -44,11 +45,7 @@ export WINEDEBUG="${WINEDEBUG:--all}"
 "$WINE" "$work/xgameruntime-threading.exe"
 
 "${mingw[@]}" -o "$work/event-pool-replies.exe" "$tests/event-pool-replies.c"
-if [[ -n "$pipe_budget" ]]; then
-    "$pipe_budget" "$WINE" "$work/event-pool-replies.exe"
-else
-    "$WINE" "$work/event-pool-replies.exe"
-fi
+${pipe_budget:+"$pipe_budget"} "$WINE" "$work/event-pool-replies.exe"
 
 # A game whose program and library are sealed: their plaintext in one folder,
 # and in the installation the same files made unreadable, a page at a time.

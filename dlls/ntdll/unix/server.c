@@ -287,36 +287,16 @@ static inline unsigned int wait_reply( struct __server_request_info *req )
  * may still see the handle as open, and its in-process sync must not be cached again (get_inproc_sync). */
 #define DEFERRED_CLOSE_SLOTS 256
 static LONG deferred_close_handles[DEFERRED_CLOSE_SLOTS];
-static LONG deferred_close_count;
 
-static BOOL deferred_close_add( obj_handle_t handle )
+/* returns the slot that now holds the handle, or -1 when all are taken */
+static int deferred_close_add( obj_handle_t handle )
 {
     unsigned int i;
 
     for (i = 0; i < DEFERRED_CLOSE_SLOTS; i++)
-    {
         if (!deferred_close_handles[i] && !InterlockedCompareExchange( &deferred_close_handles[i], handle, 0 ))
-        {
-            InterlockedIncrement( &deferred_close_count );
-            return TRUE;
-        }
-    }
-    return FALSE;
-}
-
-static void deferred_close_remove( obj_handle_t handle )
-{
-    unsigned int i;
-
-    for (i = 0; i < DEFERRED_CLOSE_SLOTS; i++)
-    {
-        if (deferred_close_handles[i] == handle &&
-            InterlockedCompareExchange( &deferred_close_handles[i], 0, handle ) == handle)
-        {
-            InterlockedDecrement( &deferred_close_count );
-            return;
-        }
-    }
+            return i;
+    return -1;
 }
 
 /***********************************************************************
@@ -329,10 +309,22 @@ BOOL server_close_is_pending( HANDLE handle )
     obj_handle_t h = wine_server_obj_handle( handle );
     unsigned int i;
 
-    if (!ReadNoFence( &deferred_close_count )) return FALSE;
     for (i = 0; i < DEFERRED_CLOSE_SLOTS; i++)
         if (ReadNoFence( &deferred_close_handles[i] ) == h) return TRUE;
     return FALSE;
+}
+
+/* reads the replies of count requests at once; none of them may carry data */
+static void read_replies( union generic_reply *replies, unsigned int count )
+{
+    unsigned int i;
+
+    if (!count) return;
+    read_reply_data( replies, count * sizeof(*replies) );
+    for (i = 0; i < count; i++)
+        if (replies[i].reply_header.reply_size)
+            server_protocol_error( "%u bytes of reply data where none was expected\n",
+                                   replies[i].reply_header.reply_size );
 }
 
 /***********************************************************************
@@ -344,19 +336,16 @@ BOOL server_close_is_pending( HANDLE handle )
 static void server_drain_pending_replies(void)
 {
     struct ntdll_thread_data *data = ntdll_get_thread_data();
+    union generic_reply replies[MAX_UNREAD_REPLIES];
     unsigned int i;
 
+    read_replies( replies, data->pending_count );
     for (i = 0; i < data->pending_count; i++)
     {
-        union generic_reply reply;
+        obj_handle_t handle = InterlockedExchange( &deferred_close_handles[data->pending_slots[i]], 0 );
 
-        read_reply_data( &reply, sizeof(reply) );
-        /* close_handle has no reply data */
-        if (reply.reply_header.reply_size) server_protocol_error( "deferred close: %u bytes of reply data\n",
-                                                                  reply.reply_header.reply_size );
-        if (reply.reply_header.error)
-            WARN( "deferred close of %#x: status %#x\n", data->pending_handles[i], reply.reply_header.error );
-        deferred_close_remove( data->pending_handles[i] );
+        if (replies[i].reply_header.error)
+            WARN( "deferred close of %#x: status %#x\n", handle, replies[i].reply_header.error );
     }
     data->pending_count = 0;
 }
@@ -373,7 +362,7 @@ void server_forget_deferred_closes(void)
     struct ntdll_thread_data *data = ntdll_get_thread_data();
     unsigned int i;
 
-    for (i = 0; i < data->pending_count; i++) deferred_close_remove( data->pending_handles[i] );
+    for (i = 0; i < data->pending_count; i++) InterlockedExchange( &deferred_close_handles[data->pending_slots[i]], 0 );
     data->pending_count = 0;
 }
 
@@ -388,9 +377,11 @@ BOOL server_close_handle_deferred( HANDLE handle )
     struct ntdll_thread_data *data = ntdll_get_thread_data();
     obj_handle_t h = wine_server_obj_handle( handle );
     unsigned int ret;
+    int slot;
 
-    if (data->pending_count >= MAX_UNREAD_REPLIES) server_drain_pending_replies();
-    if (!deferred_close_add( h )) return FALSE;
+    assert( !data->unread_requests );
+    if (data->pending_count == MAX_UNREAD_REPLIES) server_drain_pending_replies();
+    if ((slot = deferred_close_add( h )) < 0) return FALSE;
 
     SERVER_START_REQ( close_handle )
     {
@@ -400,30 +391,39 @@ BOOL server_close_handle_deferred( HANDLE handle )
     SERVER_END_REQ;
     if (ret)
     {
-        deferred_close_remove( h );
+        InterlockedExchange( &deferred_close_handles[slot], 0 );
         return FALSE;
     }
-    data->pending_handles[data->pending_count++] = h;
+    data->pending_slots[data->pending_count++] = slot;
     return TRUE;
 }
 
 
 /***********************************************************************
- *           server_send_request / server_wait_reply
+ *           server_send_request / server_read_replies
  *
- * The two halves of server_call_unlocked, for a caller that sends several requests before reading their replies
- * (create_event batches): it must read one reply per request sent, in order, before any other server call. Signals
- * must be blocked.
+ * For a caller that sends several requests before reading their replies (create_event batches): it must read the
+ * replies of all the requests it sent before any other server call, and none of them may carry data. Signals must be
+ * blocked.
  */
 unsigned int server_send_request( void *req_ptr )
 {
-    server_drain_pending_replies();
-    return send_request( req_ptr );
+    struct ntdll_thread_data *data = ntdll_get_thread_data();
+    unsigned int ret;
+
+    assert( data->unread_requests < MAX_UNREAD_REPLIES );
+    if (!data->unread_requests) server_drain_pending_replies();
+    if (!(ret = send_request( req_ptr ))) data->unread_requests++;
+    return ret;
 }
 
-unsigned int server_wait_reply( void *req_ptr )
+void server_read_replies( union generic_reply *replies, unsigned int count )
 {
-    return wait_reply( req_ptr );
+    struct ntdll_thread_data *data = ntdll_get_thread_data();
+
+    assert( count == data->unread_requests );
+    read_replies( replies, count );
+    data->unread_requests = 0;
 }
 
 
@@ -435,7 +435,8 @@ unsigned int server_call_unlocked( void *req_ptr )
     struct __server_request_info * const req = req_ptr;
     unsigned int ret;
 
-    if (ntdll_get_thread_data()->pending_count) server_drain_pending_replies();
+    assert( !ntdll_get_thread_data()->unread_requests );
+    server_drain_pending_replies();
     if ((ret = send_request( req ))) return ret;
     return wait_reply( req );
 }
@@ -2068,7 +2069,6 @@ NTSTATUS WINAPI NtDuplicateObject( HANDLE source_process, HANDLE source, HANDLE 
     if (options & DUPLICATE_CLOSE_SOURCE)
     {
         fd = remove_fd_from_cache( source );
-        forget_own_event( source );
         close_inproc_sync( source );
     }
 
@@ -2131,7 +2131,6 @@ NTSTATUS WINAPI GPT_IMPORT(NtClose)( HANDLE handle )
     sigset_t sigset;
     HANDLE port;
     unsigned int ret;
-    BOOL own_event, cached_event;
     int fd;
 
     if (HandleToLong( handle ) >= ~5 && HandleToLong( handle ) <= ~0)
@@ -2149,9 +2148,7 @@ NTSTATUS WINAPI GPT_IMPORT(NtClose)( HANDLE handle )
      * flagged is open and closable, so its close cannot fail: send it without waiting for the reply, which this
      * thread reads before its next request. Games that create an event per job otherwise wait for wineserver at each
      * CloseHandle, more than a thousand times a second. */
-    own_event = forget_own_event( handle );
-    cached_event = close_inproc_sync( handle );
-    if (own_event && cached_event && server_close_handle_deferred( handle ))
+    if (close_inproc_sync( handle ) && server_close_handle_deferred( handle ))
         ret = STATUS_SUCCESS;
     else
     {

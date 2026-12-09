@@ -13,6 +13,11 @@
 #define EVENTS 64
 #define ROUNDS 8
 
+static LONG failures;
+
+#define CHECK( condition ) \
+    do { if (!(condition)) { InterlockedIncrement( &failures ); printf( "%s:%d: %s\n", __FILE__, __LINE__, #condition ); } } while (0)
+
 static DWORD WINAPI create_and_close(void *arg)
 {
     HANDLE events[EVENTS];
@@ -21,67 +26,57 @@ static DWORD WINAPI create_and_close(void *arg)
     (void)arg;
     for (round = 0; round < ROUNDS; round++)
     {
-        for (i = 0; i < EVENTS; i++)
-            if (!(events[i] = CreateEventW(NULL, i & 1, FALSE, NULL))) return 2;
-        for (i = 0; i < EVENTS; i++)
-            if (!SetEvent(events[i])) return 3;
-        for (i = 0; i < EVENTS; i++)
-            if (WaitForSingleObject(events[i], 0) != WAIT_OBJECT_0) return 4;
-        for (i = 0; i < EVENTS; i++)
-            if (!CloseHandle(events[i])) return 5;
+        for (i = 0; i < EVENTS; i++) CHECK((events[i] = CreateEventW(NULL, i & 1, FALSE, NULL)) != NULL);
+        for (i = 0; i < EVENTS; i++) CHECK(SetEvent(events[i]));
+        for (i = 0; i < EVENTS; i++) CHECK(WaitForSingleObject(events[i], 0) == WAIT_OBJECT_0);
+        for (i = 0; i < EVENTS; i++) CHECK(CloseHandle(events[i]));
     }
     return 0;
 }
 
-/* What the pool and the deferred closes must not change; returns the number of the first check that fails. */
-static int check_pooled_events(void)
+/* What the pool and the deferred closes must not change. */
+static void check_pooled_events(void)
 {
     HANDLE event, copy;
 
     /* A pooled event is created unsignaled, then set when asked to be. */
-    if (!(event = CreateEventW(NULL, TRUE, TRUE, NULL))) return 1;
-    if (WaitForSingleObject(event, 0) != WAIT_OBJECT_0) return 2;
-    if (!CloseHandle(event)) return 3;
-    if (!(event = CreateEventW(NULL, FALSE, TRUE, NULL))) return 4;
-    if (WaitForSingleObject(event, 0) != WAIT_OBJECT_0) return 5;
-    if (WaitForSingleObject(event, 0) != WAIT_TIMEOUT) return 6;
+    event = CreateEventW(NULL, TRUE, TRUE, NULL);
+    CHECK(WaitForSingleObject(event, 0) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(event));
+    event = CreateEventW(NULL, FALSE, TRUE, NULL);
+    CHECK(WaitForSingleObject(event, 0) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(event, 0) == WAIT_TIMEOUT);
 
     /* A closed event's handle is invalid at once, and closing it again fails. */
-    if (!CloseHandle(event)) return 7;
-    if (WaitForSingleObject(event, 0) != WAIT_FAILED || GetLastError() != ERROR_INVALID_HANDLE) return 8;
-    if (CloseHandle(event) || GetLastError() != ERROR_INVALID_HANDLE) return 9;
+    CHECK(CloseHandle(event));
+    CHECK(WaitForSingleObject(event, 0) == WAIT_FAILED && GetLastError() == ERROR_INVALID_HANDLE);
+    CHECK(!CloseHandle(event) && GetLastError() == ERROR_INVALID_HANDLE);
 
     /* A handle protected from close stays open. */
-    if (!(event = CreateEventW(NULL, FALSE, FALSE, NULL))) return 10;
-    if (!SetHandleInformation(event, HANDLE_FLAG_PROTECT_FROM_CLOSE, HANDLE_FLAG_PROTECT_FROM_CLOSE)) return 11;
-    if (CloseHandle(event)) return 12;
-    if (!SetEvent(event)) return 13;
-    if (!SetHandleInformation(event, HANDLE_FLAG_PROTECT_FROM_CLOSE, 0)) return 14;
-    if (!CloseHandle(event)) return 15;
+    event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    CHECK(SetHandleInformation(event, HANDLE_FLAG_PROTECT_FROM_CLOSE, HANDLE_FLAG_PROTECT_FROM_CLOSE));
+    CHECK(!CloseHandle(event));
+    CHECK(SetEvent(event));
+    CHECK(SetHandleInformation(event, HANDLE_FLAG_PROTECT_FROM_CLOSE, 0));
+    CHECK(CloseHandle(event));
 
     /* A duplication that closes its source leaves the copy alone open. */
-    if (!(event = CreateEventW(NULL, FALSE, FALSE, NULL))) return 16;
-    if (!DuplicateHandle(GetCurrentProcess(), event, GetCurrentProcess(), &copy, 0, FALSE,
-                         DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) return 17;
-    if (CloseHandle(event) || GetLastError() != ERROR_INVALID_HANDLE) return 18;
-    if (!SetEvent(copy)) return 19;
-    if (!CloseHandle(copy)) return 20;
-    return 0;
+    event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    CHECK(DuplicateHandle(GetCurrentProcess(), event, GetCurrentProcess(), &copy, 0, FALSE,
+                          DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE));
+    CHECK(!CloseHandle(event) && GetLastError() == ERROR_INVALID_HANDLE);
+    CHECK(SetEvent(copy));
+    CHECK(CloseHandle(copy));
 }
 
 int main(void)
 {
     HANDLE threads[THREADS];
-    DWORD code;
-    int i, failed = 0;
+    int i;
 
     /* A process creates events one at a time until it has created 64 plain ones. */
     for (i = 0; i < 200; i++) CloseHandle(CreateEventW(NULL, FALSE, FALSE, NULL));
-    if ((code = check_pooled_events()))
-    {
-        printf("event-pool-replies: pooled event check %lu failed\n", code);
-        return 1;
-    }
+    check_pooled_events();
 
     for (i = 0; i < THREADS; i++)
         if (!(threads[i] = CreateThread(NULL, 0, create_and_close, NULL, 0, NULL)))
@@ -95,15 +90,8 @@ int main(void)
         fflush(stdout);
         ExitProcess(1);
     }
-    for (i = 0; i < THREADS; i++)
-    {
-        GetExitCodeThread(threads[i], &code);
-        if (code)
-        {
-            printf("event-pool-replies: thread %d ended with %lu\n", i, code);
-            failed = 1;
-        }
-    }
-    if (!failed) printf("event-pool-replies: %d threads created and closed %d events each\n", THREADS, ROUNDS * EVENTS);
-    return failed;
+
+    if (failures) printf("%ld checks failed\n", failures);
+    else printf("event-pool-replies: ok\n");
+    return failures != 0;
 }
