@@ -7907,6 +7907,8 @@ NTSTATUS WINAPI NtSetInformationObject( HANDLE handle, OBJECT_INFORMATION_CLASS 
 
         if (len < sizeof(*p)) return STATUS_INVALID_BUFFER_SIZE;
 
+        /* Obelisk: a handle that may become protected from close is no longer one whose close cannot fail */
+        unmark_plain_event( handle );
         SERVER_START_REQ( set_handle_info )
         {
             req->handle = wine_server_obj_handle( handle );
