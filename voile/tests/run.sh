@@ -25,6 +25,12 @@ for test in xbox-host-wire sealed-files; do
     "$work/$test"
 done
 
+if [[ "$(uname)" == Darwin ]]; then
+    "${host_cc[@]}" -Wno-unused-parameter -Wno-deprecated-declarations -o "$work/cursor-clipping" \
+        "$tests/cursor-clipping.m" -framework AppKit -framework ApplicationServices
+    "$work/cursor-clipping"
+fi
+
 # The replies a thread may leave unread fit a macOS pipe that cannot grow.
 pipe_budget=
 if [[ "${PIPE_BUDGET:-}" == 1 && "$(uname)" == Darwin ]]; then

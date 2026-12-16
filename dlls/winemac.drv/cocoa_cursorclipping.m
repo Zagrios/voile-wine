@@ -90,14 +90,11 @@
 
 static void clip_cursor_location(CGRect cursorClipRect, CGPoint *location)
 {
-    if (location->x < CGRectGetMinX(cursorClipRect))
-        location->x = CGRectGetMinX(cursorClipRect);
-    if (location->y < CGRectGetMinY(cursorClipRect))
-        location->y = CGRectGetMinY(cursorClipRect);
-    if (location->x > CGRectGetMaxX(cursorClipRect) - 1)
-        location->x = CGRectGetMaxX(cursorClipRect) - 1;
-    if (location->y > CGRectGetMaxY(cursorClipRect) - 1)
-        location->y = CGRectGetMaxY(cursorClipRect) - 1;
+    /* ClipCursor's right and bottom are exclusive by one Windows pixel.
+     * A 1x1 lock is only half a point across in Retina mode. */
+    CGSize pixel = cgsize_mac_from_win(CGSizeMake(1, 1));
+    location->x = MAX(CGRectGetMinX(cursorClipRect), MIN(location->x, CGRectGetMaxX(cursorClipRect) - pixel.width));
+    location->y = MAX(CGRectGetMinY(cursorClipRect), MIN(location->y, CGRectGetMaxY(cursorClipRect) - pixel.height));
 }
 
 
@@ -457,6 +454,20 @@ static void scale_rect_for_retina_mode(BOOL mode, CGRect *cursorClipRect)
         return [window convertRectFromScreen:intersection];
     }
 
+    /* Wine keeps a screen rectangle, AppKit a window-relative one. The
+     * latter can change without another ClipCursor call from the game. */
+    - (void) refreshConfinement:(NSNotification *)notification
+    {
+        NSWindow *window = [NSApp windowWithWindowNumber:clippingWindowNumber];
+        if (clippingCursor && window)
+            [window setMouseConfinementRect:[[self class] rectForScreenRect:cursorClipRect inWindow:window]];
+    }
+
+    - (void) ownerWillClose:(NSNotification *)notification
+    {
+        [self stopClippingCursor];
+    }
+
     - (BOOL) startClippingCursor:(CGRect)rect
     {
         if (clippingCursor && ![self stopClippingCursor])
@@ -486,12 +497,20 @@ static void scale_rect_for_retina_mode(BOOL mode, CGRect *cursorClipRect)
         cursorClipRect = rect;
         clippingCursor = TRUE;
 
+        NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+        for (NSString *name in @[NSWindowDidMoveNotification, NSWindowDidResizeNotification,
+                                  NSWindowDidChangeBackingPropertiesNotification])
+            [center addObserver:self selector:@selector(refreshConfinement:) name:name object:ownerWindow];
+        [center addObserver:self selector:@selector(refreshConfinement:)
+                       name:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+        [center addObserver:self selector:@selector(ownerWillClose:) name:NSWindowWillCloseNotification object:ownerWindow];
         return TRUE;
     }
 
     - (BOOL) stopClippingCursor
     {
         NSWindow *ownerWindow = [NSApp windowWithWindowNumber:clippingWindowNumber];
+        [[NSNotificationCenter defaultCenter] removeObserver:self];
         [ownerWindow setMouseConfinementRect:NSZeroRect];
 
         clippingCursor = FALSE;
@@ -523,6 +542,7 @@ static void scale_rect_for_retina_mode(BOOL mode, CGRect *cursorClipRect)
     - (void) setRetinaMode:(BOOL)mode
     {
         scale_rect_for_retina_mode(mode, &cursorClipRect);
+        if (clippingCursor) [self refreshConfinement:nil];
     }
 
 @end
