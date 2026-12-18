@@ -384,6 +384,127 @@ void prepend_dll_path(const char *path)
         dll_path_maxlen = path_len;
 }
 
+#if defined(__APPLE__) && defined(__x86_64__)
+/* Each Wine process starts with the game's original search path. Only change
+ * the in-memory list here. In particular a launcher must not pass its choice
+ * of renderer on to the game it creates. */
+static void process_graphics( const char *backend )
+{
+    const char **path;
+
+    if (!strcmp( backend, "wined3d" ) && dll_dir) prepend_dll_path( dll_dir );
+    if (!strcmp( backend, "dxmt" ))
+    {
+        for (path = dll_paths; *path; path++)
+        {
+            const char *leaf = strrchr( *path, '/' );
+            if (leaf && !strcmp( leaf, "/dxmt" ))
+            {
+                prepend_dll_path( *path );
+                break;
+            }
+        }
+    }
+}
+
+/* A switch with a value is a default for that key. Keep an existing
+ * -key=value, including a quoted argument, regardless of its value. */
+static BOOL process_has_switch( const WCHAR *line, const WCHAR *flag, size_t len )
+{
+    const WCHAR *p = line, *start;
+    BOOL quoted;
+
+    while (*p)
+    {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        start = p + (*p == '"');
+        if (!wcsnicmp( start, flag, len ) && (flag[len - 1] == '=' || !start[len] ||
+            start[len] == ' ' || start[len] == '\t' || start[len] == '"')) return TRUE;
+        quoted = FALSE;
+        while (*p && (quoted || (*p != ' ' && *p != '\t')))
+        {
+            if (*p == '\\' && (p[1] == '\\' || p[1] == '"')) p++;
+            else if (*p == '"') quoted = !quoted;
+            p++;
+        }
+    }
+    return FALSE;
+}
+
+/* Only simple switches, never quoted arguments or values from a storefront.
+ * Keep the original command line intact, including its quoting. */
+static void process_switches( UNICODE_STRING *line, char *args )
+{
+    static const WCHAR type[] = {'-','-','t','y','p','e','=',0};
+    WCHAR *buffer = NULL, *end;
+    SIZE_T size = line->Length + (strlen(args) + 2) * sizeof(WCHAR);
+    char *arg;
+
+    if (!line->Buffer || !*args || size > 65535) return;
+    /* Chromium creates its own subprocesses with their own switches. */
+    if (process_has_switch( line->Buffer, type, ARRAY_SIZE(type) - 1 )) return;
+    if (NtAllocateVirtualMemory( NtCurrentProcess(), (void **)&buffer, 0, &size,
+                                 MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE )) return;
+    memcpy( buffer, line->Buffer, line->Length );
+    end = buffer + line->Length / sizeof(WCHAR);
+    *end = 0;
+    while ((arg = strsep( &args, " " )))
+    {
+        WCHAR flag[128], *value;
+        size_t len = strlen(arg);
+        if (!len || len >= ARRAY_SIZE(flag) || *arg != '-') continue;
+        if (ntdll_umbstowcs( arg, len, flag, ARRAY_SIZE(flag) - 1 ) != len) continue;
+        flag[len] = 0;
+        value = wcschr( flag, '=' );
+        if (process_has_switch( buffer, flag, value ? value - flag + 1 : len )) continue;
+        *end++ = ' ';
+        wcscpy( end, flag );
+        end += len;
+    }
+    init_unicode_string( line, buffer );
+}
+
+/* Obelisk v1: one backslash-prefixed suffix, backend and argument list
+ * per line, separated by tabs. Resolve against the image, never argv[0].
+ * Called before making the WOW64 copy of the process parameters. */
+void apply_process_rules( RTL_USER_PROCESS_PARAMETERS *params )
+{
+    const char *rules = getenv( "WINE_OBELISK_PROCESSES" );
+    const WCHAR *image = params->ImagePathName.Buffer;
+    size_t length = params->ImagePathName.Length / sizeof(WCHAR);
+    const char *agility = getenv( "WINE_OBELISK_AGILITY" );
+    char *copy, *next, *row;
+
+    if (agility && length)
+    {
+        static const WCHAR native[] = {'d','3','d','1','2','c','o','r','e','=','n',',','b',0};
+        WCHAR *target = malloc( (length + 1) * sizeof(WCHAR) );
+        if (target && ntdll_umbstowcs( agility, strlen(agility), target, length + 1 ) == length &&
+            !wcsnicmp( image, target, length ))
+            add_load_order_override( native );
+        free( target );
+    }
+    if (!rules || !*rules || !length || !(copy = strdup( rules ))) return;
+    next = copy;
+    while ((row = strsep( &next, "\n" )))
+    {
+        char *suffix = strsep( &row, "\t" ), *backend = strsep( &row, "\t" );
+        WCHAR name[260];
+        size_t len = strlen(suffix);
+
+        if (!row || *suffix != '\\' || len >= ARRAY_SIZE(name) || len > length) continue;
+        if (ntdll_umbstowcs( suffix, len, name, ARRAY_SIZE(name) ) != len) continue;
+        if (wcsnicmp( image + length - len, name, len )) continue;
+        TRACE( "applying process rule %s (%s)\n", suffix, backend );
+        process_graphics( backend );
+        process_switches( &params->CommandLine, row );
+        break;
+    }
+    free( copy );
+}
+#endif
+
 static void set_dll_path(void)
 {
     char *p, *path = getenv( "WINEDLLPATH" ), *first = getenv( "WINEDLLPATH_PREPEND" );

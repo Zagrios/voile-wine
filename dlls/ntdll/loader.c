@@ -5140,6 +5140,35 @@ static BOOL is_macos(void)
     wine_get_host_version( &sysname, NULL );
     return !strcmp( sysname, "Darwin" );
 }
+
+/* Some games inspect the SDK version exported by their own Agility core
+ * even with an alternate D3D12 implementation. Keep the renderer and load
+ * only the core next to the named game, once, outside the loader lock. */
+static void load_agility_sdk(void)
+{
+    static const WCHAR suffix[] = L"\\D3D12-REDIST\\D3D12Core.dll";
+    const WCHAR *image = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer;
+    UNICODE_STRING path;
+    WCHAR *leaf;
+    HMODULE module;
+    NTSTATUS status;
+    SIZE_T length;
+    static const WCHAR variable[] = L"WINE_OBELISK_AGILITY";
+
+    if (RtlQueryEnvironmentVariable( NULL, variable, ARRAY_SIZE(variable) - 1, NULL, 0,
+                                     &length ) != STATUS_BUFFER_TOO_SMALL) return;
+    /* The required length includes the null terminator. */
+    if (!image || length != wcslen(image) + 1 || length + ARRAY_SIZE(suffix) > 32767 || !is_macos()) return;
+    if (get_env_var( variable, ARRAY_SIZE(suffix), &path )) return;
+    if (!wcsicmp( image, path.Buffer ) && (leaf = wcsrchr( path.Buffer, '\\' )))
+    {
+        wcscpy( leaf, suffix );
+        path.Length = wcslen( path.Buffer ) * sizeof(WCHAR);
+        status = LdrLoadDll( NULL, 0, &path, &module );
+        if (status) WARN( "Agility SDK %s failed to load, status %lx\n", debugstr_us(&path), status );
+    }
+    RtlFreeUnicodeString( &path );
+}
 #endif
 
 /******************************************************************
@@ -5151,6 +5180,7 @@ static BOOL is_macos(void)
 void loader_init( CONTEXT *context, void **entry )
 {
     static int attach_done;
+    BOOL initial;
     NTSTATUS status;
     ULONG_PTR cookie, port = 0;
     WINE_MODREF *wm;
@@ -5281,7 +5311,8 @@ void loader_init( CONTEXT *context, void **entry )
 
     NtCurrentTeb()->FlsSlots = fls_alloc_data();
 
-    if (!attach_done)  /* first time around */
+    initial = !attach_done;
+    if (initial)  /* first time around */
     {
         attach_done = 1;
         if ((status = alloc_thread_tls()) != STATUS_SUCCESS)
@@ -5327,6 +5358,9 @@ void loader_init( CONTEXT *context, void **entry )
     }
 
     RtlLeaveCriticalSection( &loader_section );
+#if defined(__x86_64__) && !defined(__arm64ec__)
+    if (initial && !NtCurrentTeb()->WowTebOffset) load_agility_sdk();
+#endif
 }
 
 

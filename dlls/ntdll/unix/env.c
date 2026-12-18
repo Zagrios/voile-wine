@@ -1853,6 +1853,9 @@ static void init_peb( RTL_USER_PROCESS_PARAMETERS *params, void *module )
 
     virtual_set_large_address_space();
     load_global_options( &params->ImagePathName );
+#if defined(__APPLE__) && defined(__x86_64__)
+    apply_process_rules( params );
+#endif
 
     if (wow_peb)
     {

@@ -223,6 +223,7 @@ extern BOOL simulate_writecopy;
 
 extern void init_environment(void);
 extern void init_startup_info(void);
+extern void apply_process_rules( RTL_USER_PROCESS_PARAMETERS *params );
 extern void *create_startup_info( const UNICODE_STRING *nt_image, ULONG process_flags,
                                   const RTL_USER_PROCESS_PARAMETERS *params,
                                   const struct pe_image_info *pe_info, DWORD *info_size );
@@ -586,6 +587,7 @@ enum loadorder
     LO_DEFAULT          /* nothing specified, use default strategy */
 };
 
+extern void add_load_order_override( const WCHAR *entry );
 extern void set_load_order_app_name( const WCHAR *app_name );
 extern enum loadorder get_load_order( const UNICODE_STRING *nt_name );
 
