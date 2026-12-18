@@ -2152,6 +2152,15 @@ static BOOL macdrv_context_create(int format, void *shared, const int *attrib_li
                 profile = value;
                 break;
 
+            case WGL_CONTEXT_OPENGL_NO_ERROR_ARB:
+                /* win32u advertises WGL_ARB_create_context_no_error for every
+                 * driver, and SDL2 then always passes this attribute. CGL has
+                 * no no-error mode, and a context that reports errors is a
+                 * valid answer to the request. */
+                if (value)
+                    WARN("WGL_CONTEXT_OPENGL_NO_ERROR_ARB ignored\n");
+                break;
+
             default:
                 WARN("Unknown attribute %s.\n", debugstr_attrib(attr, value));
                 RtlSetLastWin32Error(ERROR_INVALID_PARAMETER);
