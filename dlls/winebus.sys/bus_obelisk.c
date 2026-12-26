@@ -295,6 +295,8 @@ static void obelisk_add_device(const struct si_ev_added *added)
     bus_event_queue_device_created(&event_queue, &impl->unix_device, &desc);
 }
 
+#include "edge_bus.inc"
+
 /* obelisk_cs must be held */
 static void process_message(const struct si_hdr *hdr, const BYTE *payload)
 {
@@ -302,6 +304,12 @@ static void process_message(const struct si_hdr *hdr, const BYTE *payload)
 
     switch (hdr->type)
     {
+    case EDGE_ADDED:
+        if (hdr->len == sizeof(struct edge_added)) edge_add((const struct edge_added *)payload);
+        break;
+    case EDGE_INPUT:
+        if (hdr->len == sizeof(struct edge_packet)) edge_input((const struct edge_packet *)payload);
+        break;
     case SI_EV_HELLO:
     {
         const struct si_hello *hello = (const struct si_hello *)payload;
@@ -332,6 +340,7 @@ static void process_message(const struct si_hdr *hdr, const BYTE *payload)
         const struct si_ev_state *state = (const struct si_ev_state *)payload;
         struct hid_device_state *report;
         if (hdr->len < sizeof(*state) || !(impl = find_device(state->gamepad_id))) break;
+        if (impl->unix_device.vtbl == &edge_vtbl) break;
         /* a gamepad not yet started keeps its state for its first report */
         set_report_from_state(&impl->unix_device, state);
         if (!impl->started) break;
