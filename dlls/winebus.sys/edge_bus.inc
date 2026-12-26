@@ -82,7 +82,7 @@ static const struct raw_device_vtbl edge_vtbl =
     edge_unsupported,
 };
 
-static void edge_add(const struct edge_added *info)
+static void edge_add(const struct edge_added *info, BOOL as_dualsense)
 {
     const struct si_ev_added *pad = &info->device;
     struct device_desc desc =
@@ -100,11 +100,9 @@ static void edge_add(const struct edge_added *info)
         !info->size || info->size > sizeof(info->descriptor) ||
         !memchr(pad->name, 0, sizeof(pad->name)) || !memchr(pad->serial, 0, sizeof(pad->serial))) return;
 
-#ifdef EDGE_AS_DUALSENSE
-    /* Match standard DualSense only at Windows enumeration. The source
-     * and every packet are still the original, validated USB Edge. */
-    desc.pid = 0x0ce6;
-#endif
+    /* Only the Windows product ID changes. The service always identifies
+     * the physical Edge, including on reconnect. */
+    if (as_dualsense) desc.pid = 0x0ce6;
 
     ntdll_umbstowcs(pad->name, strlen(pad->name) + 1, desc.product, ARRAY_SIZE(desc.product) - 1);
     ntdll_umbstowcs(pad->serial, strlen(pad->serial) + 1, desc.serialnumber, ARRAY_SIZE(desc.serialnumber) - 1);

@@ -1,11 +1,12 @@
 /*
  * Gamepads of Obelisk's input service
  *
- * The service (obelisk-input, a native macOS process) reads the Mac's gamepads with SDL3 and serves
+ * By default the service (obelisk-input, a native macOS process) reads the Mac's gamepads with SDL3 and serves
  * them on a UNIX socket, WINE_OBELISK_INPUT_SOCKET or /run/obelisk/input.sock by default. Each
  * gamepad becomes a HID gamepad with the layout of the SDL bus's mapped controllers, which
  * winexinput.sys offers through XInput; rumble goes back to the service. Wire format:
- * obelisk_input_protocol.h. Without the variable and without a service at the default place, the
+ * obelisk_input_protocol.h. For a USB Edge the service can instead send raw HID reports and
+ * select the product ID at attachment (edge_wire.h). Without the variable and without a service at the default place, the
  * bus does not start. Otherwise it connects again every second while the service is missing: the
  * service may start after Wine, or a server kept from a previous game may outlive its service.
  *
@@ -305,7 +306,9 @@ static void process_message(const struct si_hdr *hdr, const BYTE *payload)
     switch (hdr->type)
     {
     case EDGE_ADDED:
-        if (hdr->len == sizeof(struct edge_added)) edge_add((const struct edge_added *)payload);
+    case EDGE_ADDED_DUALSENSE:
+        if (hdr->len == sizeof(struct edge_added))
+            edge_add((const struct edge_added *)payload, hdr->type == EDGE_ADDED_DUALSENSE);
         break;
     case EDGE_INPUT:
         if (hdr->len == sizeof(struct edge_packet)) edge_input((const struct edge_packet *)payload);
