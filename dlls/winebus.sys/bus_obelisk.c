@@ -1,11 +1,12 @@
 /*
  * Gamepads of Obelisk's input service
  *
- * The service (obelisk-input, a native macOS process) reads the Mac's gamepads with SDL3 and serves
+ * By default the service (obelisk-input, a native macOS process) reads the Mac's gamepads with SDL3 and serves
  * them on a UNIX socket, WINE_OBELISK_INPUT_SOCKET or /run/obelisk/input.sock by default. Each
  * gamepad becomes a HID gamepad with the layout of the SDL bus's mapped controllers, which
  * winexinput.sys offers through XInput; rumble goes back to the service. Wire format:
- * obelisk_input_protocol.h. Without the variable and without a service at the default place, the
+ * obelisk_input_protocol.h. For a USB Edge the service can instead send raw HID reports and
+ * select the product ID at attachment (edge_wire.h). Without the variable and without a service at the default place, the
  * bus does not start. Otherwise it connects again every second while the service is missing: the
  * service may start after Wine, or a server kept from a previous game may outlive its service.
  *
@@ -295,6 +296,8 @@ static void obelisk_add_device(const struct si_ev_added *added)
     bus_event_queue_device_created(&event_queue, &impl->unix_device, &desc);
 }
 
+#include "edge_bus.inc"
+
 /* obelisk_cs must be held */
 static void process_message(const struct si_hdr *hdr, const BYTE *payload)
 {
@@ -302,6 +305,14 @@ static void process_message(const struct si_hdr *hdr, const BYTE *payload)
 
     switch (hdr->type)
     {
+    case EDGE_ADDED:
+    case EDGE_ADDED_DUALSENSE:
+        if (hdr->len == sizeof(struct edge_added))
+            edge_add((const struct edge_added *)payload, hdr->type == EDGE_ADDED_DUALSENSE);
+        break;
+    case EDGE_INPUT:
+        if (hdr->len == sizeof(struct edge_packet)) edge_input((const struct edge_packet *)payload);
+        break;
     case SI_EV_HELLO:
     {
         const struct si_hello *hello = (const struct si_hello *)payload;
@@ -332,6 +343,7 @@ static void process_message(const struct si_hdr *hdr, const BYTE *payload)
         const struct si_ev_state *state = (const struct si_ev_state *)payload;
         struct hid_device_state *report;
         if (hdr->len < sizeof(*state) || !(impl = find_device(state->gamepad_id))) break;
+        if (impl->unix_device.vtbl == &edge_vtbl) break;
         /* a gamepad not yet started keeps its state for its first report */
         set_report_from_state(&impl->unix_device, state);
         if (!impl->started) break;
