@@ -21,6 +21,9 @@
 
 #include "private.h"
 
+#include <ipifcons.h>
+#include <wininet.h>
+
 WINE_DEFAULT_DEBUG_CHANNEL(gdkc);
 
 struct x_networking
@@ -143,8 +146,31 @@ static HRESULT WINAPI x_networking_XNetworkingVerifyServerCertificate( IXNetwork
 
 static HRESULT WINAPI x_networking_XNetworkingGetConnectivityHint( IXNetworkingImpl2 *iface, XNetworkingConnectivityHint *connectivityHint )
 {
-    FIXME( "iface %p, connectivityHint %p stub!\n", iface, connectivityHint );
-    return E_NOTIMPL;
+    DWORD flags = 0;
+
+    TRACE( "iface %p, connectivityHint %p.\n", iface, connectivityHint );
+
+    if (!connectivityHint) return E_INVALIDARG;
+
+    memset( connectivityHint, 0, sizeof(*connectivityHint) );
+    connectivityHint->networkInitialized = TRUE;
+
+    /* FIXME: no per interface information is available, report what wininet knows
+     * about the connection as a whole. */
+    if (InternetGetConnectedState( &flags, 0 ))
+    {
+        connectivityHint->connectivityLevel = XNetworkingConnectivityLevelHint_InternetAccess;
+        connectivityHint->connectivityCost = (flags & INTERNET_CONNECTION_MODEM)
+                ? XNetworkingConnectivityCostHint_Fixed
+                : XNetworkingConnectivityCostHint_Unrestricted;
+        connectivityHint->ianaInterfaceType = IF_TYPE_ETHERNET_CSMACD;
+    }
+    else
+    {
+        connectivityHint->connectivityLevel = XNetworkingConnectivityLevelHint_None;
+        connectivityHint->ianaInterfaceType = IF_TYPE_OTHER;
+    }
+    return S_OK;
 }
 
 static HRESULT WINAPI x_networking_XNetworkingRegisterConnectivityHintChanged( IXNetworkingImpl2 *iface, XTaskQueueHandle queue, void *context, XNetworkingConnectivityHintChangedCallback *callback, XTaskQueueRegistrationToken *token )
