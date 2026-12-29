@@ -567,7 +567,7 @@ static HRESULT authorize( IUser *iface, const WCHAR *relyingParty, WCHAR **auth 
     HRESULT hr;
 
     TRACE( "iface %p, relyingParty %s, auth %p.\n", iface, debugstr_w( relyingParty ), auth );
-    if (!(relyingPartySize = WideCharToMultiByte(CP_UTF8, MB_ERR_INVALID_CHARS, relyingParty, -1, NULL, 0, NULL, NULL))) return HRESULT_FROM_WIN32( GetLastError() );
+    if (!(relyingPartySize = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, relyingParty, -1, NULL, 0, NULL, NULL))) return HRESULT_FROM_WIN32( GetLastError() );
 
     /* request xsts token */
     if (!(body = calloc( 1, ARRAY_SIZE( template ) + strlen( impl->proofKey ) + strlen( ",\"UserTokens\":[\"\"]},\"RelyingParty\":\"\"}" ) + strlen( impl->userToken ) + (relyingPartySize - 1) )))
@@ -578,7 +578,7 @@ static HRESULT authorize( IUser *iface, const WCHAR *relyingParty, WCHAR **auth 
     strcat( body, impl->userToken );
     strcat( body, "\"]},\"RelyingParty\":\"" );
     // Add relyingParty
-    if (!WideCharToMultiByte(CP_UTF8, MB_ERR_INVALID_CHARS, relyingParty, -1, body + strlen(body), relyingPartySize, NULL, NULL)) {
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, relyingParty, -1, body + strlen(body), relyingPartySize, NULL, NULL)) {
         hr = HRESULT_FROM_WIN32( GetLastError() );
         goto cleanup;
     }
