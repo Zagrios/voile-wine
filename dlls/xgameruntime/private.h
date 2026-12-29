@@ -65,6 +65,7 @@
 #include <windows.system.profile.h>
 
 extern char *msaAppId;
+extern UINT32 xboxTitleId;
 extern BOOLEAN fullTrust;
 extern DWORD tlsIndex;
 extern XTaskQueueHandle processQueue;
