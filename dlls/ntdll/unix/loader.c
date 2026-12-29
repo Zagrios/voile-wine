@@ -406,7 +406,9 @@ static void process_graphics( const char *backend )
         }
     }
 }
+#endif
 
+#if defined(__x86_64__) && (defined(__APPLE__) || defined(__linux__))
 /* A switch with a value is a default for that key. Keep an existing
  * -key=value, including a quoted argument, regardless of its value. */
 static BOOL process_has_switch( const WCHAR *line, const WCHAR *flag, size_t len )
@@ -473,8 +475,9 @@ void apply_process_rules( RTL_USER_PROCESS_PARAMETERS *params )
     const char *rules = getenv( "WINE_OBELISK_PROCESSES" );
     const WCHAR *image = params->ImagePathName.Buffer;
     size_t length = params->ImagePathName.Length / sizeof(WCHAR);
-    const char *agility = getenv( "WINE_OBELISK_AGILITY" );
     char *copy, *next, *row;
+#ifdef __APPLE__
+    const char *agility = getenv( "WINE_OBELISK_AGILITY" );
 
     if (agility && length)
     {
@@ -485,6 +488,7 @@ void apply_process_rules( RTL_USER_PROCESS_PARAMETERS *params )
             add_load_order_override( native );
         free( target );
     }
+#endif
     if (!rules || !*rules || !length || !(copy = strdup( rules ))) return;
     next = copy;
     while ((row = strsep( &next, "\n" )))
@@ -497,7 +501,9 @@ void apply_process_rules( RTL_USER_PROCESS_PARAMETERS *params )
         if (ntdll_umbstowcs( suffix, len, name, ARRAY_SIZE(name) ) != len) continue;
         if (wcsnicmp( image + length - len, name, len )) continue;
         TRACE( "applying process rule %s (%s)\n", suffix, backend );
+#ifdef __APPLE__
         process_graphics( backend );
+#endif
         process_switches( &params->CommandLine, row );
         break;
     }
