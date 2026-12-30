@@ -253,6 +253,38 @@ NTSTATUS WINAPI NtQueryWnfStateData( const void *state_name, const void *type_id
 }
 
 /******************************************************************************
+ *                  RtlSubscribeWnfStateChangeNotification   (NTDLL.@)
+ *
+ * No state ever changes, so the subscription holds nothing and its callback is
+ * never called. The handle is an allocation of its own, so that each
+ * subscription is told apart and freed on unsubscribing.
+ */
+NTSTATUS WINAPI RtlSubscribeWnfStateChangeNotification( void **subscription, ULONG64 state_name, ULONG change_stamp,
+                                                        void *callback, void *context, const void *type_id,
+                                                        ULONG serialization_group, ULONG unknown )
+{
+    FIXME( "subscription %p, state_name %s, change_stamp %lu, callback %p, context %p, type_id %p,"
+           " serialization_group %lu, unknown %lu stub!\n", subscription, wine_dbgstr_longlong(state_name),
+           change_stamp, callback, context, type_id, serialization_group, unknown );
+
+    if (!subscription) return STATUS_INVALID_PARAMETER;
+    if (!(*subscription = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(ULONG64) )))
+        return STATUS_NO_MEMORY;
+    return STATUS_SUCCESS;
+}
+
+/******************************************************************************
+ *                  RtlUnsubscribeWnfStateChangeNotification   (NTDLL.@)
+ */
+NTSTATUS WINAPI RtlUnsubscribeWnfStateChangeNotification( void *subscription )
+{
+    FIXME( "subscription %p stub!\n", subscription );
+
+    RtlFreeHeap( GetProcessHeap(), 0, subscription );
+    return STATUS_SUCCESS;
+}
+
+/******************************************************************************
  *                  WinSqmEndSession   (NTDLL.@)
  */
 NTSTATUS WINAPI WinSqmEndSession(HANDLE session)
