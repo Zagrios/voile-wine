@@ -118,6 +118,71 @@ struct XUser
 static SRWLOCK usersLock = SRWLOCK_INIT;
 static struct XUser *users;
 
+/* The change event registrations a title holds, and the token each was given. */
+struct change_registration
+{
+    struct change_registration *next;
+    XTaskQueueHandle queue;
+    void *context;
+    XUserChangeEventCallback *callback;
+    UINT64 token;
+};
+
+static SRWLOCK registrationsLock = SRWLOCK_INIT;
+static struct change_registration *registrations;
+static LONG64 lastRegistrationToken;
+
+/* one delivery of one event to one registration, freed once it has run */
+struct change_delivery
+{
+    XUserChangeEventCallback *callback;
+    void *context;
+    XUserLocalId userLocalId;
+    XUserChangeEvent event;
+};
+
+static void CALLBACK deliver_change( void *context, BOOLEAN canceled )
+{
+    struct change_delivery *delivery = context;
+
+    TRACE( "context %p, canceled %d: callback %p, xuid %I64u, event %d.\n", context, canceled,
+           delivery->callback, delivery->userLocalId.value, delivery->event );
+
+    if (!canceled) delivery->callback( delivery->context, delivery->userLocalId, delivery->event );
+    free( delivery );
+}
+
+static void submit_change( struct change_registration *registration, UINT64 xuid, XUserChangeEvent event )
+{
+    struct change_delivery *delivery;
+    HRESULT hr;
+
+    if (!(delivery = calloc( 1, sizeof(*delivery) ))) return;
+    delivery->callback = registration->callback;
+    delivery->context = registration->context;
+    delivery->userLocalId.value = xuid;
+    delivery->event = event;
+
+    hr = IXThreadingImpl_XTaskQueueSubmitCallback( x_threading_impl,
+            registration->queue ? registration->queue : processQueue,
+            XTaskQueuePort_Completion, delivery, deliver_change );
+    TRACE( "queue %p, xuid %I64u, event %d: hr %#lx.\n",
+           registration->queue ? registration->queue : processQueue, xuid, event, hr );
+    if (FAILED(hr)) free( delivery );
+}
+
+static void notify_change( UINT64 xuid, XUserChangeEvent event )
+{
+    struct change_registration *registration;
+
+    TRACE( "xuid %I64u, event %d.\n", xuid, event );
+
+    AcquireSRWLockShared( &registrationsLock );
+    for (registration = registrations; registration; registration = registration->next)
+        submit_change( registration, xuid, event );
+    ReleaseSRWLockShared( &registrationsLock );
+}
+
 static inline struct XUser *impl_from_IUser( IUser *iface )
 {
     return CONTAINING_RECORD( iface, struct XUser, IUser_iface );
@@ -830,6 +895,8 @@ static HRESULT WINAPI XUserAddProvider( XAsyncOp op, const XAsyncProviderData *d
                 IUser_Release( &context->user->IUser_iface );
                 context->user = NULL;
             }
+            /* the title holds its handle by now, so it can look the user up */
+            else if (SUCCEEDED(hr)) notify_change( context->user->xuid, XUserChangeEvent_SignedInAgain );
             hr = S_OK;
             break;
 
@@ -1499,14 +1566,54 @@ static HRESULT WINAPI x_user_XUserResolveIssueWithUiUtf16Result( IXUserImpl6 *if
 
 static HRESULT WINAPI x_user_XUserRegisterForChangeEvent( IXUserImpl6 *iface, XTaskQueueHandle queue, void *context, XUserChangeEventCallback *callback, XTaskQueueRegistrationToken *token )
 {
-    FIXME( "iface %p, queue %p, context %p, callback %p, token %p stub!\n", iface, queue, context, callback, token );
-    return E_NOTIMPL;
+    struct change_registration *registration;
+    struct XUser *user;
+
+    TRACE( "iface %p, queue %p, context %p, callback %p, token %p.\n", iface, queue, context, callback, token );
+
+    if (!callback || !token) return E_INVALIDARG;
+    if (!(registration = calloc( 1, sizeof(*registration) ))) return E_OUTOFMEMORY;
+
+    registration->queue = queue;
+    registration->context = context;
+    registration->callback = callback;
+    registration->token = InterlockedIncrement64( &lastRegistrationToken );
+
+    AcquireSRWLockExclusive( &registrationsLock );
+    registration->next = registrations;
+    registrations = registration;
+    ReleaseSRWLockExclusive( &registrationsLock );
+
+    /* A title can register after it has signed its users in, and then never hears
+     * about them. Catch the registration up on the users that are signed in. */
+    AcquireSRWLockShared( &usersLock );
+    for (user = users; user; user = user->next)
+        if (user->signedIn) submit_change( registration, user->xuid, XUserChangeEvent_SignedInAgain );
+    ReleaseSRWLockShared( &usersLock );
+
+    token->token = registration->token;
+    return S_OK;
 }
 
 static BOOLEAN WINAPI x_user_XUserUnregisterForChangeEvent( IXUserImpl6 *iface, XTaskQueueRegistrationToken token, BOOLEAN wait )
 {
-    FIXME( "iface %p, token %p, wait %d stub!\n", iface, &token, wait );
-    return FALSE;
+    struct change_registration *registration, **previous;
+
+    TRACE( "iface %p, token %I64u, wait %d.\n", iface, token.token, wait );
+
+    AcquireSRWLockExclusive( &registrationsLock );
+    for (previous = &registrations; (registration = *previous); previous = &registration->next)
+        if (registration->token == token.token)
+        {
+            *previous = registration->next;
+            break;
+        }
+    ReleaseSRWLockExclusive( &registrationsLock );
+
+    /* FIXME: a delivery already submitted is not waited for. */
+    if (!registration) return FALSE;
+    free( registration );
+    return TRUE;
 }
 
 static HRESULT WINAPI x_user_XUserGetSignOutDeferral( IXUserImpl6 *iface, XUserSignOutDeferralHandle *deferral )
