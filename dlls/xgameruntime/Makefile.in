@@ -1,7 +1,7 @@
 MODULE    = xgameruntime.dll
 UNIXLIB   = xgameruntime.so
 EXTRAINCL = $(XML2_PE_CFLAGS)
-IMPORTS   = bcrypt combase shlwapi winhttp wininet $(XML2_PE_LIBS)
+IMPORTS   = advapi32 bcrypt combase shlwapi winhttp wininet $(XML2_PE_LIBS)
 
 SOURCES = \
 	host.c \
