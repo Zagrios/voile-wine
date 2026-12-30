@@ -1,33 +1,33 @@
-@ stub ObjectStublessClient3
-@ stub ObjectStublessClient4
-@ stub ObjectStublessClient5
-@ stub ObjectStublessClient6
-@ stub ObjectStublessClient7
-@ stub ObjectStublessClient8
-@ stub ObjectStublessClient9
-@ stub ObjectStublessClient10
-@ stub ObjectStublessClient11
-@ stub ObjectStublessClient12
-@ stub ObjectStublessClient13
-@ stub ObjectStublessClient14
-@ stub ObjectStublessClient15
-@ stub ObjectStublessClient16
-@ stub ObjectStublessClient17
-@ stub ObjectStublessClient18
-@ stub ObjectStublessClient19
-@ stub ObjectStublessClient20
-@ stub ObjectStublessClient21
-@ stub ObjectStublessClient22
-@ stub ObjectStublessClient23
-@ stub ObjectStublessClient24
-@ stub ObjectStublessClient25
-@ stub ObjectStublessClient26
-@ stub ObjectStublessClient27
-@ stub ObjectStublessClient28
-@ stub ObjectStublessClient29
-@ stub ObjectStublessClient30
-@ stub ObjectStublessClient31
-@ stub ObjectStublessClient32
+@ stdcall -norelay ObjectStublessClient3() rpcrt4.ObjectStublessClient3
+@ stdcall -norelay ObjectStublessClient4() rpcrt4.ObjectStublessClient4
+@ stdcall -norelay ObjectStublessClient5() rpcrt4.ObjectStublessClient5
+@ stdcall -norelay ObjectStublessClient6() rpcrt4.ObjectStublessClient6
+@ stdcall -norelay ObjectStublessClient7() rpcrt4.ObjectStublessClient7
+@ stdcall -norelay ObjectStublessClient8() rpcrt4.ObjectStublessClient8
+@ stdcall -norelay ObjectStublessClient9() rpcrt4.ObjectStublessClient9
+@ stdcall -norelay ObjectStublessClient10() rpcrt4.ObjectStublessClient10
+@ stdcall -norelay ObjectStublessClient11() rpcrt4.ObjectStublessClient11
+@ stdcall -norelay ObjectStublessClient12() rpcrt4.ObjectStublessClient12
+@ stdcall -norelay ObjectStublessClient13() rpcrt4.ObjectStublessClient13
+@ stdcall -norelay ObjectStublessClient14() rpcrt4.ObjectStublessClient14
+@ stdcall -norelay ObjectStublessClient15() rpcrt4.ObjectStublessClient15
+@ stdcall -norelay ObjectStublessClient16() rpcrt4.ObjectStublessClient16
+@ stdcall -norelay ObjectStublessClient17() rpcrt4.ObjectStublessClient17
+@ stdcall -norelay ObjectStublessClient18() rpcrt4.ObjectStublessClient18
+@ stdcall -norelay ObjectStublessClient19() rpcrt4.ObjectStublessClient19
+@ stdcall -norelay ObjectStublessClient20() rpcrt4.ObjectStublessClient20
+@ stdcall -norelay ObjectStublessClient21() rpcrt4.ObjectStublessClient21
+@ stdcall -norelay ObjectStublessClient22() rpcrt4.ObjectStublessClient22
+@ stdcall -norelay ObjectStublessClient23() rpcrt4.ObjectStublessClient23
+@ stdcall -norelay ObjectStublessClient24() rpcrt4.ObjectStublessClient24
+@ stdcall -norelay ObjectStublessClient25() rpcrt4.ObjectStublessClient25
+@ stdcall -norelay ObjectStublessClient26() rpcrt4.ObjectStublessClient26
+@ stdcall -norelay ObjectStublessClient27() rpcrt4.ObjectStublessClient27
+@ stdcall -norelay ObjectStublessClient28() rpcrt4.ObjectStublessClient28
+@ stdcall -norelay ObjectStublessClient29() rpcrt4.ObjectStublessClient29
+@ stdcall -norelay ObjectStublessClient30() rpcrt4.ObjectStublessClient30
+@ stdcall -norelay ObjectStublessClient31() rpcrt4.ObjectStublessClient31
+@ stdcall -norelay ObjectStublessClient32() rpcrt4.ObjectStublessClient32
 @ stub NdrProxyForwardingFunction3
 @ stub NdrProxyForwardingFunction4
 @ stub NdrProxyForwardingFunction5
