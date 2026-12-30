@@ -3496,6 +3496,24 @@ static BOOL socket_set_option( struct object_header *hdr, DWORD option, void *bu
         TRACE( "WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL %lu.\n", interval);
         return TRUE;
     }
+    case WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT:
+    {
+        DWORD timeout;
+
+        if (buflen != sizeof(DWORD))
+        {
+            WARN( "Invalid parameters for WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT.\n" );
+            SetLastError( ERROR_INVALID_PARAMETER );
+            return FALSE;
+        }
+        timeout = *(DWORD *)buffer;
+
+        /* FIXME: the close handshake does not wait for this yet. */
+        socket->close_timeout = timeout;
+        SetLastError( ERROR_SUCCESS );
+        TRACE( "WINHTTP_OPTION_WEB_SOCKET_CLOSE_TIMEOUT %lu.\n", timeout );
+        return TRUE;
+    }
     }
 
     FIXME( "unimplemented option %lu\n", option );
