@@ -364,9 +364,7 @@ static void test_IApiInformationStatics(void)
 
     ret = FALSE;
     hr = IApiInformationStatics_IsTypePresent(statics, str, &ret);
-    todo_wine
     ok(hr == S_OK, "IsTypePresent failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == TRUE, "IsTypePresent returned FALSE.\n");
 
     WindowsDeleteString(str);

@@ -31,6 +31,19 @@ present_contracts[] =
     { L"Windows.Foundation.UniversalApiContract", 10, },
 };
 
+/* A type is present when the runtime can produce its activation factory. A
+ * type that Wine implements without registering it as activatable is reported
+ * absent, which is still an answer a caller can act on, unlike being told that
+ * the query itself is not implemented. */
+static BOOLEAN is_type_present( HSTRING type_name )
+{
+    IActivationFactory *factory;
+
+    if (FAILED(RoGetActivationFactory( type_name, &IID_IActivationFactory, (void **)&factory ))) return FALSE;
+    IActivationFactory_Release( factory );
+    return TRUE;
+}
+
 static BOOLEAN is_api_contract_present( const HSTRING hname, unsigned int version )
 {
     const WCHAR *name = WindowsGetStringRawBuffer( hname, NULL );
@@ -145,12 +158,13 @@ DEFINE_IINSPECTABLE(api_information_statics, IApiInformationStatics, struct api_
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsTypePresent(
         IApiInformationStatics *iface, HSTRING type_name, BOOLEAN *value)
 {
-    FIXME("iface %p, type_name %s, value %p stub!\n", iface, debugstr_hstring(type_name), value);
+    TRACE("iface %p, type_name %s, value %p.\n", iface, debugstr_hstring(type_name), value);
 
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = is_type_present( type_name );
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresent(
