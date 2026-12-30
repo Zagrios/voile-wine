@@ -72,8 +72,13 @@ static ULONG WINAPI x_game_Release( IXGameImpl3 *iface )
 
 static HRESULT WINAPI x_game_XGameGetXboxTitleId( IXGameImpl3 *iface, UINT32 *titleId )
 {
-    FIXME( "iface %p, titleId %p stub!\n", iface, titleId );
-    return E_NOTIMPL;
+    TRACE( "iface %p, titleId %p.\n", iface, titleId );
+
+    if (!titleId) return E_INVALIDARG;
+    if (!xboxTitleId) return E_GAME_MISSING_GAME_CONFIG;
+
+    *titleId = xboxTitleId;
+    return S_OK;
 }
 
 static void WINAPI x_game_XLaunchNewGame( IXGameImpl3 *iface, const char *exePath, const char *args, XUserHandle defaultUser )

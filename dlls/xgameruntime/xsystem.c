@@ -21,6 +21,8 @@
 
 #include "private.h"
 
+#include <bcrypt.h>
+
 WINE_DEFAULT_DEBUG_CHANNEL(gdkc);
 
 const SIZE_T XSystemAppSpecificDeviceIdBytes = 45;
@@ -83,14 +85,14 @@ static HRESULT WINAPI x_system_XSystemGetConsoleId( IXSystemImpl5 *iface, INT32 
 
     TRACE( "iface %p, consoleIdSize %d, consoleId %p, consoleIdUsed %p\n", iface, consoleIdSize, consoleId, consoleIdUsed );
 
-    if (!consoleId || !consoleIdUsed)
-        return E_POINTER;
+    if (!consoleId) return E_POINTER;
 
     if (consoleIdSize < XSystemConsoleIdBytes)
         return HRESULT_FROM_WIN32( ERROR_INSUFFICIENT_BUFFER );
 
     strcpy_s( consoleId, consoleIdSize, Id );
-    *consoleIdUsed = strlen( Id ) + 1;
+    /* the size written back is optional */
+    if (consoleIdUsed) *consoleIdUsed = strlen( Id ) + 1;
     return S_OK;
 }
 
@@ -101,21 +103,63 @@ static HRESULT WINAPI x_system_XSystemGetXboxLiveSandboxId( IXSystemImpl5 *iface
 
     TRACE( "iface %p, sandboxIdSize %d, sandboxId %p, sandboxIdUsed %p\n", iface, sandboxIdSize, sandboxId, sandboxIdUsed );
 
-    if (!sandboxId || !sandboxIdUsed)
-        return E_POINTER;
+    if (!sandboxId) return E_POINTER;
 
     if (sandboxIdSize < XSystemXboxLiveSandboxIdMaxBytes)
         return HRESULT_FROM_WIN32( ERROR_INSUFFICIENT_BUFFER );
 
     strcpy_s( sandboxId, sandboxIdSize, Id );
-    *sandboxIdUsed = strlen( Id ) + 1;
+    /* the size written back is optional */
+    if (sandboxIdUsed) *sandboxIdUsed = strlen( Id ) + 1;
     return S_OK;
 }
 
 static HRESULT WINAPI x_system_XSystemGetAppSpecificDeviceId( IXSystemImpl5 *iface, INT32 appSpecificDeviceIdSize, char *appSpecificDeviceId, SIZE_T *appSpecificDeviceIdUsed )
 {
-    FIXME( "iface %p, appSpecificDeviceIdSize %d, appSpecificDeviceId %p, appSpecificDeviceIdUsed %p stub!\n", iface, appSpecificDeviceIdSize, appSpecificDeviceId, appSpecificDeviceIdUsed );
-    return E_NOTIMPL;
+    static const char base64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char source[128], machineGuid[64] = {0};
+    BYTE hash[32];
+    DWORD size = sizeof(machineGuid);
+    SIZE_T needed;
+    NTSTATUS status;
+
+    TRACE( "iface %p, appSpecificDeviceIdSize %d, appSpecificDeviceId %p, appSpecificDeviceIdUsed %p.\n",
+           iface, appSpecificDeviceIdSize, appSpecificDeviceId, appSpecificDeviceIdUsed );
+
+    if (!appSpecificDeviceId) return E_POINTER;
+
+    needed = XSystemAppSpecificDeviceIdBytes;
+    if ((SIZE_T)appSpecificDeviceIdSize < needed)
+        return HRESULT_FROM_WIN32( ERROR_INSUFFICIENT_BUFFER );
+
+    /* The id identifies this device to this application alone, and stays the same
+     * across runs: derive it from the machine and the MSA application it runs as. */
+    RegGetValueA( HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Cryptography", "MachineGuid",
+                  RRF_RT_REG_SZ, NULL, machineGuid, &size );
+    snprintf( source, sizeof(source), "%s:%s", machineGuid, msaAppId ? msaAppId : "" );
+
+    if ((status = BCryptHash( BCRYPT_SHA256_ALG_HANDLE, NULL, 0, (UCHAR *)source, strlen( source ),
+                              hash, sizeof(hash) )))
+        return HRESULT_FROM_NT( status );
+
+    /* 32 bytes become the 44 characters that XSystemAppSpecificDeviceIdBytes has room for */
+    for (size = 0; size < sizeof(hash); size += 3)
+    {
+        UINT32 group = hash[size] << 16;
+        char *out = appSpecificDeviceId + (size / 3) * 4;
+
+        if (size + 1 < sizeof(hash)) group |= hash[size + 1] << 8;
+        if (size + 2 < sizeof(hash)) group |= hash[size + 2];
+
+        out[0] = base64[(group >> 18) & 0x3f];
+        out[1] = base64[(group >> 12) & 0x3f];
+        out[2] = size + 1 < sizeof(hash) ? base64[(group >> 6) & 0x3f] : '=';
+        out[3] = size + 2 < sizeof(hash) ? base64[group & 0x3f] : '=';
+    }
+    appSpecificDeviceId[needed - 1] = 0;
+
+    if (appSpecificDeviceIdUsed) *appSpecificDeviceIdUsed = needed;
+    return S_OK;
 }
 
 static HRESULT WINAPI x_system_XSystemHandleTrack( IXSystemImpl5 *iface, XSystemHandleCallback callback, void *context )

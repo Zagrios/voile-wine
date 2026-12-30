@@ -118,6 +118,71 @@ struct XUser
 static SRWLOCK usersLock = SRWLOCK_INIT;
 static struct XUser *users;
 
+/* The change event registrations a title holds, and the token each was given. */
+struct change_registration
+{
+    struct change_registration *next;
+    XTaskQueueHandle queue;
+    void *context;
+    XUserChangeEventCallback *callback;
+    UINT64 token;
+};
+
+static SRWLOCK registrationsLock = SRWLOCK_INIT;
+static struct change_registration *registrations;
+static LONG64 lastRegistrationToken;
+
+/* one delivery of one event to one registration, freed once it has run */
+struct change_delivery
+{
+    XUserChangeEventCallback *callback;
+    void *context;
+    XUserLocalId userLocalId;
+    XUserChangeEvent event;
+};
+
+static void CALLBACK deliver_change( void *context, BOOLEAN canceled )
+{
+    struct change_delivery *delivery = context;
+
+    TRACE( "context %p, canceled %d: callback %p, xuid %I64u, event %d.\n", context, canceled,
+           delivery->callback, delivery->userLocalId.value, delivery->event );
+
+    if (!canceled) delivery->callback( delivery->context, delivery->userLocalId, delivery->event );
+    free( delivery );
+}
+
+static void submit_change( struct change_registration *registration, UINT64 xuid, XUserChangeEvent event )
+{
+    struct change_delivery *delivery;
+    HRESULT hr;
+
+    if (!(delivery = calloc( 1, sizeof(*delivery) ))) return;
+    delivery->callback = registration->callback;
+    delivery->context = registration->context;
+    delivery->userLocalId.value = xuid;
+    delivery->event = event;
+
+    hr = IXThreadingImpl_XTaskQueueSubmitCallback( x_threading_impl,
+            registration->queue ? registration->queue : processQueue,
+            XTaskQueuePort_Completion, delivery, deliver_change );
+    TRACE( "queue %p, xuid %I64u, event %d: hr %#lx.\n",
+           registration->queue ? registration->queue : processQueue, xuid, event, hr );
+    if (FAILED(hr)) free( delivery );
+}
+
+static void notify_change( UINT64 xuid, XUserChangeEvent event )
+{
+    struct change_registration *registration;
+
+    TRACE( "xuid %I64u, event %d.\n", xuid, event );
+
+    AcquireSRWLockShared( &registrationsLock );
+    for (registration = registrations; registration; registration = registration->next)
+        submit_change( registration, xuid, event );
+    ReleaseSRWLockShared( &registrationsLock );
+}
+
 static inline struct XUser *impl_from_IUser( IUser *iface )
 {
     return CONTAINING_RECORD( iface, struct XUser, IUser_iface );
@@ -514,6 +579,27 @@ static BOOLEAN match_wildcard( const WCHAR *pat, UINT32 patLen, const WCHAR *inp
     return inpOff == inpLen && patOff == patLen;
 }
 
+static BOOL scheme_matches( const WCHAR *scheme, UINT32 schemeLen, const WCHAR *protocol, UINT32 protocolLen )
+{
+    static const struct { const WCHAR *scheme, *protocol; } websockets[] =
+    {
+        { L"wss", L"https" },
+        { L"ws",  L"http" },
+    };
+
+    if (schemeLen == protocolLen && !wcsncmp( scheme, protocol, protocolLen )) return TRUE;
+
+    /* A web socket address carries no endpoint of its own: the catalogue
+     * describes the same endpoint over http, and that is where its token and
+     * its signature policy come from. */
+    for (SIZE_T i = 0; i < ARRAY_SIZE(websockets); i++)
+    {
+        if (schemeLen != wcslen( websockets[i].scheme ) || wcsncmp( scheme, websockets[i].scheme, schemeLen )) continue;
+        return protocolLen == wcslen( websockets[i].protocol ) && !wcsncmp( protocol, websockets[i].protocol, protocolLen );
+    }
+    return FALSE;
+}
+
 static HRESULT WINAPI user_GetEndpointInfo( IUser *iface, const char *url, struct endpoint *info )
 {
     URL_COMPONENTSW uc = { .dwStructSize = sizeof(URL_COMPONENTSW), .dwSchemeLength = -1, .dwHostNameLength = -1, .dwUrlPathLength = -1 };
@@ -535,7 +621,7 @@ static HRESULT WINAPI user_GetEndpointInfo( IUser *iface, const char *url, struc
         const WCHAR *host = WindowsGetStringRawBuffer( impl->endpoints[i].host, &hostLen );
         const WCHAR *path = WindowsGetStringRawBuffer( impl->endpoints[i].path, &pathLen );
         /* the components point into urlW, which lives until the last endpoint is compared */
-        if (uc.dwSchemeLength != protocolLen || wcsncmp( uc.lpszScheme, protocol, protocolLen )) continue;
+        if (!scheme_matches( uc.lpszScheme, uc.dwSchemeLength, protocol, protocolLen )) continue;
         if (impl->endpoints[i].wildcard ? !match_wildcard( host, hostLen, uc.lpszHostName, uc.dwHostNameLength )
                                         : (uc.dwHostNameLength != hostLen || wcsncmp( uc.lpszHostName, host, hostLen )))
             continue;
@@ -567,7 +653,7 @@ static HRESULT authorize( IUser *iface, const WCHAR *relyingParty, WCHAR **auth 
     HRESULT hr;
 
     TRACE( "iface %p, relyingParty %s, auth %p.\n", iface, debugstr_w( relyingParty ), auth );
-    if (!(relyingPartySize = WideCharToMultiByte(CP_UTF8, MB_ERR_INVALID_CHARS, relyingParty, -1, NULL, 0, NULL, NULL))) return HRESULT_FROM_WIN32( GetLastError() );
+    if (!(relyingPartySize = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, relyingParty, -1, NULL, 0, NULL, NULL))) return HRESULT_FROM_WIN32( GetLastError() );
 
     /* request xsts token */
     if (!(body = calloc( 1, ARRAY_SIZE( template ) + strlen( impl->proofKey ) + strlen( ",\"UserTokens\":[\"\"]},\"RelyingParty\":\"\"}" ) + strlen( impl->userToken ) + (relyingPartySize - 1) )))
@@ -578,7 +664,7 @@ static HRESULT authorize( IUser *iface, const WCHAR *relyingParty, WCHAR **auth 
     strcat( body, impl->userToken );
     strcat( body, "\"]},\"RelyingParty\":\"" );
     // Add relyingParty
-    if (!WideCharToMultiByte(CP_UTF8, MB_ERR_INVALID_CHARS, relyingParty, -1, body + strlen(body), relyingPartySize, NULL, NULL)) {
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, relyingParty, -1, body + strlen(body), relyingPartySize, NULL, NULL)) {
         hr = HRESULT_FROM_WIN32( GetLastError() );
         goto cleanup;
     }
@@ -830,6 +916,8 @@ static HRESULT WINAPI XUserAddProvider( XAsyncOp op, const XAsyncProviderData *d
                 IUser_Release( &context->user->IUser_iface );
                 context->user = NULL;
             }
+            /* the title holds its handle by now, so it can look the user up */
+            else if (SUCCEEDED(hr)) notify_change( context->user->xuid, XUserChangeEvent_SignedInAgain );
             hr = S_OK;
             break;
 
@@ -1499,14 +1587,54 @@ static HRESULT WINAPI x_user_XUserResolveIssueWithUiUtf16Result( IXUserImpl6 *if
 
 static HRESULT WINAPI x_user_XUserRegisterForChangeEvent( IXUserImpl6 *iface, XTaskQueueHandle queue, void *context, XUserChangeEventCallback *callback, XTaskQueueRegistrationToken *token )
 {
-    FIXME( "iface %p, queue %p, context %p, callback %p, token %p stub!\n", iface, queue, context, callback, token );
-    return E_NOTIMPL;
+    struct change_registration *registration;
+    struct XUser *user;
+
+    TRACE( "iface %p, queue %p, context %p, callback %p, token %p.\n", iface, queue, context, callback, token );
+
+    if (!callback || !token) return E_INVALIDARG;
+    if (!(registration = calloc( 1, sizeof(*registration) ))) return E_OUTOFMEMORY;
+
+    registration->queue = queue;
+    registration->context = context;
+    registration->callback = callback;
+    registration->token = InterlockedIncrement64( &lastRegistrationToken );
+
+    AcquireSRWLockExclusive( &registrationsLock );
+    registration->next = registrations;
+    registrations = registration;
+    ReleaseSRWLockExclusive( &registrationsLock );
+
+    /* A title can register after it has signed its users in, and then never hears
+     * about them. Catch the registration up on the users that are signed in. */
+    AcquireSRWLockShared( &usersLock );
+    for (user = users; user; user = user->next)
+        if (user->signedIn) submit_change( registration, user->xuid, XUserChangeEvent_SignedInAgain );
+    ReleaseSRWLockShared( &usersLock );
+
+    token->token = registration->token;
+    return S_OK;
 }
 
 static BOOLEAN WINAPI x_user_XUserUnregisterForChangeEvent( IXUserImpl6 *iface, XTaskQueueRegistrationToken token, BOOLEAN wait )
 {
-    FIXME( "iface %p, token %p, wait %d stub!\n", iface, &token, wait );
-    return FALSE;
+    struct change_registration *registration, **previous;
+
+    TRACE( "iface %p, token %I64u, wait %d.\n", iface, token.token, wait );
+
+    AcquireSRWLockExclusive( &registrationsLock );
+    for (previous = &registrations; (registration = *previous); previous = &registration->next)
+        if (registration->token == token.token)
+        {
+            *previous = registration->next;
+            break;
+        }
+    ReleaseSRWLockExclusive( &registrationsLock );
+
+    /* FIXME: a delivery already submitted is not waited for. */
+    if (!registration) return FALSE;
+    free( registration );
+    return TRUE;
 }
 
 static HRESULT WINAPI x_user_XUserGetSignOutDeferral( IXUserImpl6 *iface, XUserSignOutDeferralHandle *deferral )

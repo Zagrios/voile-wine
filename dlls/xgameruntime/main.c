@@ -27,6 +27,7 @@
 WINE_DEFAULT_DEBUG_CHANNEL(xgameruntime);
 
 char *msaAppId = NULL;
+UINT32 xboxTitleId = 0;
 BOOLEAN fullTrust = FALSE;
 BOOLEAN initializeCalled = FALSE;
 XTaskQueueHandle processQueue = NULL;
@@ -114,6 +115,12 @@ HRESULT WINAPI InitializeApiImplEx2( ULONG gdkVer, ULONG gsVer, char mode, const
             {
                 if (!strcmp( (char *)child->name, "MSAAppId" ))
                     msaAppId = (char *)xmlNodeGetContent( child );
+                else if (!strcmp( (char *)child->name, "TitleId" ))
+                {
+                    char *value = (char *)xmlNodeGetContent( child );
+                    xboxTitleId = strtoul( value, NULL, 16 );
+                    free( value );
+                }
                 else if (!strcmp( (char *)child->name, "MSAFullTrust" ))
                 {
                     char *value = (char *)xmlNodeGetContent( child );

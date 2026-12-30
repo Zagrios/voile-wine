@@ -575,8 +575,16 @@ static HRESULT WINAPI json_value_statics_Parse( IJsonValueStatics *iface, HSTRIN
 
 static HRESULT WINAPI json_value_statics_TryParse( IJsonValueStatics *iface, HSTRING input, IJsonValue **result, boolean *succeeded )
 {
-    FIXME( "iface %p, input %s, result %p, succeeded %p stub!\n", iface, debugstr_hstring( input ), result, succeeded );
-    return E_NOTIMPL;
+    HRESULT hr;
+
+    TRACE( "iface %p, input %s, result %p, succeeded %p.\n", iface, debugstr_hstring( input ), result, succeeded );
+
+    if (!succeeded) return E_INVALIDARG;
+
+    hr = json_value_statics_Parse( iface, input, result );
+    *succeeded = SUCCEEDED(hr);
+    /* invalid input is reported through succeeded, not through the return value */
+    return S_OK;
 }
 
 static HRESULT WINAPI json_value_statics_CreateBooleanValue( IJsonValueStatics *iface, boolean input, IJsonValue **value )

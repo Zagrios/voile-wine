@@ -29,6 +29,17 @@ struct x_store
     LONG ref;
 };
 
+struct x_store_context
+{
+    /* the title owns the user handle, it is kept opaque here and never dereferenced */
+    XUserHandle user;
+};
+
+struct x_store_game_license
+{
+    XStoreGameLicense license;
+};
+
 static inline struct x_store *impl_from_IXStoreImpl6( IXStoreImpl6 *iface )
 {
     return CONTAINING_RECORD( iface, struct x_store, IXStoreImpl6_iface );
@@ -75,13 +86,24 @@ static ULONG WINAPI x_store_Release( IXStoreImpl6 *iface )
 
 static HRESULT WINAPI x_store_XStoreCreateContext( IXStoreImpl6 *iface, const XUserHandle user, XStoreContextHandle *storeContextHandle )
 {
-    FIXME( "iface %p, user %p, storeContextHandle %p stub!\n", iface, user, storeContextHandle );
-    return E_NOTIMPL;
+    struct x_store_context *context;
+
+    TRACE( "iface %p, user %p, storeContextHandle %p.\n", iface, user, storeContextHandle );
+
+    if (!storeContextHandle) return E_INVALIDARG;
+    if (!(context = calloc( 1, sizeof(*context) ))) return E_OUTOFMEMORY;
+
+    context->user = user;
+
+    *storeContextHandle = context;
+    return S_OK;
 }
 
 static void WINAPI x_store_XStoreCloseContextHandle( IXStoreImpl6 *iface, XStoreContextHandle storeContextHandle )
 {
-    FIXME( "iface %p, storeContextHandle %p stub!\n", iface, storeContextHandle );
+    TRACE( "iface %p, storeContextHandle %p.\n", iface, storeContextHandle );
+
+    free( storeContextHandle );
 }
 
 static HRESULT WINAPI x_store_XStoreQueryAssociatedProductsAsync( IXStoreImpl6 *iface, const XStoreContextHandle storeContextHandle, XStoreProductKind productKinds, UINT32 maxItemsToRetrievePerPage, XAsyncBlock *async )
@@ -220,16 +242,77 @@ static HRESULT WINAPI x_store_XStoreCanAcquireLicenseForPackageResult( IXStoreIm
     return E_NOTIMPL;
 }
 
+static HRESULT WINAPI XStoreQueryGameLicenseProvider( XAsyncOp op, const XAsyncProviderData *data )
+{
+    struct x_store_game_license *context = data->context;
+    HRESULT hr = S_OK;
+
+    TRACE( "op %d, data %p.\n", op, data );
+
+    switch (op)
+    {
+        case XAsyncOp_Begin:
+            hr = IXThreadingImpl_XAsyncSchedule( x_threading_impl, data->async, 0 );
+            break;
+
+        case XAsyncOp_DoWork:
+            IXThreadingImpl_XAsyncComplete( x_threading_impl, data->async, S_OK, sizeof(context->license) );
+            break;
+
+        case XAsyncOp_GetResult:
+            memcpy( data->buffer, &context->license, sizeof(context->license) );
+            break;
+
+        case XAsyncOp_Cleanup:
+            free( context );
+            break;
+
+        case XAsyncOp_Cancel:
+            break;
+    }
+
+    return hr;
+}
+
 static HRESULT WINAPI x_store_XStoreQueryGameLicenseAsync( IXStoreImpl6 *iface, const XStoreContextHandle storeContextHandle, XAsyncBlock *async )
 {
-    FIXME( "iface %p, storeContextHandle %p, async %p stub!\n", iface, storeContextHandle, async );
-    return E_NOTIMPL;
+    struct x_store_game_license *context;
+    IXThreadingImpl *xthreading;
+    HRESULT hr;
+
+    TRACE( "iface %p, storeContextHandle %p, async %p.\n", iface, storeContextHandle, async );
+
+    if (!storeContextHandle || !async) return E_INVALIDARG;
+    if (!(context = calloc( 1, sizeof(*context) ))) return E_OUTOFMEMORY;
+
+    /* FIXME: ask the licensing service for the real license. Titles are installed from
+     * the signed in user's own library, so report an active, non-trial license. */
+    context->license.isActive = TRUE;
+
+    if (FAILED(hr = QueryApiImpl( &CLSID_XThreadingImpl, &IID_IXThreadingImpl, (void **)&xthreading ))) goto error;
+    hr = IXThreadingImpl_XAsyncBegin( xthreading, async, context, NULL, "XStoreQueryGameLicenseAsync", XStoreQueryGameLicenseProvider );
+    IXThreadingImpl_Release( xthreading );
+    if (FAILED(hr)) goto error;
+    return hr;
+
+error:
+    free( context );
+    return hr;
 }
 
 static HRESULT WINAPI x_store_XStoreQueryGameLicenseResult( IXStoreImpl6 *iface, XAsyncBlock *async, XStoreGameLicense *license )
 {
-    FIXME( "iface %p, async %p, license %p stub!\n", iface, async, license );
-    return E_NOTIMPL;
+    IXThreadingImpl *xthreading;
+    HRESULT hr;
+
+    TRACE( "iface %p, async %p, license %p.\n", iface, async, license );
+
+    if (!async || !license) return E_INVALIDARG;
+
+    if (FAILED(hr = QueryApiImpl( &CLSID_XThreadingImpl, &IID_IXThreadingImpl, (void **)&xthreading ))) return hr;
+    hr = IXThreadingImpl_XAsyncGetResult( xthreading, async, NULL, sizeof(*license), license, NULL );
+    IXThreadingImpl_Release( xthreading );
+    return hr;
 }
 
 static HRESULT WINAPI x_store_XStoreQueryAddOnLicensesAsync( IXStoreImpl6 *iface, const XStoreContextHandle storeContextHandle, XAsyncBlock *async )
@@ -450,8 +533,13 @@ static HRESULT WINAPI x_store_XStoreQueryPackageIdentifier( IXStoreImpl6 *iface,
 
 static HRESULT WINAPI x_store_XStoreRegisterGameLicenseChanged( IXStoreImpl6 *iface, XStoreContextHandle storeContextHandle, XTaskQueueHandle queue, void *context, XStoreGameLicenseChangedCallback *callback, XTaskQueueRegistrationToken *token )
 {
-    FIXME( "iface %p, storeContextHandle %p, queue %p, context %p, callback %p, token %p stub!\n", iface, storeContextHandle, queue, context, callback, token );
-    return E_NOTIMPL;
+    TRACE( "iface %p, storeContextHandle %p, queue %p, context %p, callback %p, token %p.\n", iface, storeContextHandle, queue, context, callback, token );
+
+    if (!token) return E_INVALIDARG;
+
+    /* FIXME: the license is static for now, so no change is ever delivered. */
+    token->token = 0;
+    return S_OK;
 }
 
 static BOOLEAN WINAPI x_store_XStoreUnregisterGameLicenseChanged( IXStoreImpl6 *iface, XStoreContextHandle storeContextHandle, XTaskQueueRegistrationToken token, BOOLEAN wait )

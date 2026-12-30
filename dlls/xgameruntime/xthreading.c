@@ -48,6 +48,17 @@ struct task
     BOOL cancelled;             /* taken out of the delayed list by a termination */
 };
 
+/* A queue over a port, in the port's list: a composite queue shares its ports
+ * with the queue it was made from, and a callback queued on a port is to be
+ * dispatched by whoever monitors that port, whichever queue it came in
+ * through. */
+struct port_user
+{
+    struct list entry;
+    XTaskQueueHandle queue;
+    XTaskQueuePort side;
+};
+
 struct XTaskQueuePortObject
 {
     LONG ref;
@@ -56,6 +67,7 @@ struct XTaskQueuePortObject
     CONDITION_VARIABLE submitted;   /* a callback became ready: XTaskQueueDispatch waits for one */
     struct list ready;              /* in the order they became ready */
     struct list delayed;
+    struct list users;              /* the queues over this port */
     BOOL draining;                  /* a pool thread runs the ready callbacks of a serialized port */
 };
 
@@ -70,6 +82,7 @@ struct XTaskQueueObject
 {
     LONG ref;
     XTaskQueuePortHandle ports[2];
+    struct port_user users[2];      /* its entries in its ports' user lists */
     CRITICAL_SECTION cs;
     CONDITION_VARIABLE idle;        /* none of its callbacks is outstanding */
     LONG outstanding;               /* the callbacks submitted through it that have not returned */
@@ -100,6 +113,7 @@ static HRESULT port_create( XTaskQueueDispatchMode mode, XTaskQueuePortHandle *o
     InitializeConditionVariable( &port->submitted );
     list_init( &port->ready );
     list_init( &port->delayed );
+    list_init( &port->users );
     *out = port;
     return S_OK;
 }
@@ -107,6 +121,14 @@ static HRESULT port_create( XTaskQueueDispatchMode mode, XTaskQueuePortHandle *o
 static void queue_release( XTaskQueueHandle queue )
 {
     if (InterlockedDecrement( &queue->ref )) return;
+    for (XTaskQueuePort side = XTaskQueuePort_Work; side <= XTaskQueuePort_Completion; side++)
+    {
+        XTaskQueuePortHandle port = queue->ports[side];
+
+        EnterCriticalSection( &port->cs );
+        list_remove( &queue->users[side].entry );
+        LeaveCriticalSection( &port->cs );
+    }
     port_release( queue->ports[XTaskQueuePort_Work] );
     port_release( queue->ports[XTaskQueuePort_Completion] );
     DeleteCriticalSection( &queue->cs );
@@ -125,6 +147,16 @@ static HRESULT queue_create( XTaskQueuePortHandle work, XTaskQueuePortHandle com
     queue->ports[XTaskQueuePort_Completion] = completion;
     InterlockedIncrement( &work->ref );
     InterlockedIncrement( &completion->ref );
+    for (XTaskQueuePort side = XTaskQueuePort_Work; side <= XTaskQueuePort_Completion; side++)
+    {
+        XTaskQueuePortHandle port = queue->ports[side];
+
+        queue->users[side].queue = queue;
+        queue->users[side].side = side;
+        EnterCriticalSection( &port->cs );
+        list_add_tail( &port->users, &queue->users[side].entry );
+        LeaveCriticalSection( &port->cs );
+    }
     InitializeCriticalSection( &queue->cs );
     InitializeConditionVariable( &queue->idle );
     *out = queue;
@@ -249,12 +281,43 @@ static BOOL enqueue_ready( XTaskQueuePortHandle port, struct task *task )
 
 /* Tells of the callback just queued: a dispatcher that waits for one, the
  * queue's monitors, and the pool for the ports it runs. */
+/* Tells the monitors of every queue over the port, so that a callback queued
+ * through a composite queue reaches the title that dispatches the port: it
+ * monitors the queue the port came from, not the composite one. Snapshots the
+ * queues first, because a monitor runs with no lock held. */
+static void notify_port_monitors( XTaskQueuePortHandle port )
+{
+    struct port_user *user, *notify;
+    SIZE_T count = 0, i = 0;
+
+    EnterCriticalSection( &port->cs );
+    LIST_FOR_EACH_ENTRY( user, &port->users, struct port_user, entry ) count++;
+    if (!count || !(notify = malloc( count * sizeof(*notify) )))
+    {
+        LeaveCriticalSection( &port->cs );
+        return;
+    }
+    LIST_FOR_EACH_ENTRY( user, &port->users, struct port_user, entry )
+    {
+        InterlockedIncrement( &user->queue->ref );
+        notify[i++] = *user;
+    }
+    LeaveCriticalSection( &port->cs );
+
+    while (i--)
+    {
+        notify_monitors( notify[i].queue, notify[i].side );
+        queue_release( notify[i].queue );
+    }
+    free( notify );
+}
+
 static void announce_ready( XTaskQueueHandle queue, XTaskQueuePort side, BOOL drain )
 {
     XTaskQueuePortHandle port = queue->ports[side];
 
     WakeConditionVariable( &port->submitted );
-    notify_monitors( queue, side );
+    notify_port_monitors( port );
     switch (port->mode)
     {
         case XTaskQueueDispatchMode_ThreadPool:
