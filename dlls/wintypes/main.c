@@ -271,13 +271,16 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsApiContractPresentByM
         IApiInformationStatics *iface, HSTRING contract_name, UINT16 major_version,
         UINT16 minor_version, BOOLEAN *value)
 {
-    FIXME("iface %p, contract_name %s, major_version %u, minor_version %u, value %p stub!\n", iface,
+    FIXME("iface %p, contract_name %s, major_version %u, minor_version %u, value %p semi-stub.\n", iface,
             debugstr_hstring(contract_name), major_version, minor_version, value);
 
     if (!contract_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    /* The table keeps no minor version, so a caller asking for one is
+     * answered on the major alone. */
+    *value = is_api_contract_present( contract_name, major_version );
+    return S_OK;
 }
 
 static const struct IApiInformationStaticsVtbl api_information_statics_vtbl =

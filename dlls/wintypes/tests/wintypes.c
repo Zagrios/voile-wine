@@ -662,21 +662,18 @@ static void test_IApiInformationStatics(void)
 
     ret = FALSE;
     hr = IApiInformationStatics_IsApiContractPresentByMajorAndMinor(statics, str, 1, 0, &ret);
-    todo_wine
     ok(hr == S_OK, "IsApiContractPresentByMajorAndMinor failed, hr %#lx.\n", hr);
     todo_wine
     ok(ret == TRUE, "IsApiContractPresentByMajorAndMinor returned FALSE.\n");
 
     ret = FALSE;
     hr = IApiInformationStatics_IsApiContractPresentByMajorAndMinor(statics, str, 0, 999, &ret);
-    todo_wine
     ok(hr == S_OK, "IsApiContractPresentByMajorAndMinor failed, hr %#lx.\n", hr);
     todo_wine
     ok(ret == TRUE, "IsApiContractPresentByMajorAndMinor returned FALSE.\n");
 
     ret = FALSE;
     hr = IApiInformationStatics_IsApiContractPresentByMajorAndMinor(statics, str, 1, 999, &ret);
-    todo_wine
     ok(hr == S_OK, "IsApiContractPresentByMajorAndMinor failed, hr %#lx.\n", hr);
     todo_wine
     ok(ret == TRUE || broken(ret == FALSE) /* Win10 1507 */,
@@ -684,9 +681,7 @@ static void test_IApiInformationStatics(void)
 
     ret = TRUE;
     hr = IApiInformationStatics_IsApiContractPresentByMajorAndMinor(statics, str, 999, 999, &ret);
-    todo_wine
     ok(hr == S_OK, "IsApiContractPresentByMajorAndMinor failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsApiContractPresentByMajorAndMinor returned TRUE.\n");
 
     WindowsDeleteString(str);
