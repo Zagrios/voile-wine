@@ -2656,6 +2656,7 @@ static DWORD read_reply( struct request *request )
 
     } while (!wcscmp( status_code, L"100" )); /* ignore "100 Continue" responses */
 
+
     if ((ret = process_header( request, L"Status", status_code,
                                WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE, FALSE ))) return ret;
 
@@ -3465,9 +3466,27 @@ static BOOL socket_set_option( struct object_header *hdr, DWORD option, void *bu
     {
         DWORD interval;
 
-        if (buflen != sizeof(DWORD) || (interval = *(DWORD *)buffer) < 15000)
+        if (buflen != sizeof(DWORD))
         {
-            WARN( "Invalid parameters for WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL.\n" );
+            WARN( "Invalid buffer size %lu for WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL.\n", buflen );
+            SetLastError( ERROR_INVALID_PARAMETER );
+            return FALSE;
+        }
+        interval = *(DWORD *)buffer;
+        if (!interval)
+        {
+            /* Without a keepalive there is nothing to wait for on a quiet
+             * connection, so the receive timeout has to go as well: a web
+             * socket stays open until either side closes it. */
+            TRACE( "WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL disabled.\n" );
+            socket->keepalive_interval = 0;
+            netconn_set_timeout( socket->netconn, FALSE, 0 );
+            SetLastError( ERROR_SUCCESS );
+            return TRUE;
+        }
+        if (interval < 15000)
+        {
+            WARN( "Invalid interval %lu for WINHTTP_OPTION_WEB_SOCKET_KEEPALIVE_INTERVAL.\n", interval );
             SetLastError( ERROR_INVALID_PARAMETER );
             return FALSE;
         }
