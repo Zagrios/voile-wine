@@ -579,6 +579,27 @@ static BOOLEAN match_wildcard( const WCHAR *pat, UINT32 patLen, const WCHAR *inp
     return inpOff == inpLen && patOff == patLen;
 }
 
+static BOOL scheme_matches( const WCHAR *scheme, UINT32 schemeLen, const WCHAR *protocol, UINT32 protocolLen )
+{
+    static const struct { const WCHAR *scheme, *protocol; } websockets[] =
+    {
+        { L"wss", L"https" },
+        { L"ws",  L"http" },
+    };
+
+    if (schemeLen == protocolLen && !wcsncmp( scheme, protocol, protocolLen )) return TRUE;
+
+    /* A web socket address carries no endpoint of its own: the catalogue
+     * describes the same endpoint over http, and that is where its token and
+     * its signature policy come from. */
+    for (SIZE_T i = 0; i < ARRAY_SIZE(websockets); i++)
+    {
+        if (schemeLen != wcslen( websockets[i].scheme ) || wcsncmp( scheme, websockets[i].scheme, schemeLen )) continue;
+        return protocolLen == wcslen( websockets[i].protocol ) && !wcsncmp( protocol, websockets[i].protocol, protocolLen );
+    }
+    return FALSE;
+}
+
 static HRESULT WINAPI user_GetEndpointInfo( IUser *iface, const char *url, struct endpoint *info )
 {
     URL_COMPONENTSW uc = { .dwStructSize = sizeof(URL_COMPONENTSW), .dwSchemeLength = -1, .dwHostNameLength = -1, .dwUrlPathLength = -1 };
@@ -600,7 +621,7 @@ static HRESULT WINAPI user_GetEndpointInfo( IUser *iface, const char *url, struc
         const WCHAR *host = WindowsGetStringRawBuffer( impl->endpoints[i].host, &hostLen );
         const WCHAR *path = WindowsGetStringRawBuffer( impl->endpoints[i].path, &pathLen );
         /* the components point into urlW, which lives until the last endpoint is compared */
-        if (uc.dwSchemeLength != protocolLen || wcsncmp( uc.lpszScheme, protocol, protocolLen )) continue;
+        if (!scheme_matches( uc.lpszScheme, uc.dwSchemeLength, protocol, protocolLen )) continue;
         if (impl->endpoints[i].wildcard ? !match_wildcard( host, hostLen, uc.lpszHostName, uc.dwHostNameLength )
                                         : (uc.dwHostNameLength != hostLen || wcsncmp( uc.lpszHostName, host, hostLen )))
             continue;
