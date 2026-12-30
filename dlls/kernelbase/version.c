@@ -39,6 +39,8 @@
 #include "winerror.h"
 #include "appmodel.h"
 
+#include "tomcrypt.h"
+
 #include "kernelbase.h"
 #include "wine/debug.h"
 
@@ -1569,12 +1571,218 @@ BOOL WINAPI GetVersionExW( OSVERSIONINFOW *info )
 }
 
 /***********************************************************************
+ *         Package identity
+ *
+ * Windows takes the identity of a packaged application from its registration,
+ * of which Wine keeps none. A title built with the Microsoft Game Development
+ * Kit states the same identity in the MicrosoftGame.config beside its
+ * executable, and a title that asks for the current package is asking about
+ * itself, so read it from there.
+ */
+
+#define PUBLISHER_ID_LEN      13
+#define MAX_PACKAGE_NAME      128
+#define MAX_PACKAGE_PUBLISHER 512
+#define MAX_PACKAGE_FULL_NAME 256
+
+#ifdef __aarch64__
+static const WCHAR architecture[] = L"arm64";
+#define PACKAGE_ARCHITECTURE PROCESSOR_ARCHITECTURE_ARM64
+#elif defined(__x86_64__)
+static const WCHAR architecture[] = L"x64";
+#define PACKAGE_ARCHITECTURE PROCESSOR_ARCHITECTURE_AMD64
+#elif defined(__i386__)
+static const WCHAR architecture[] = L"x86";
+#define PACKAGE_ARCHITECTURE PROCESSOR_ARCHITECTURE_INTEL
+#else
+static const WCHAR architecture[] = L"neutral";
+#define PACKAGE_ARCHITECTURE PROCESSOR_ARCHITECTURE_NEUTRAL
+#endif
+
+static struct
+{
+    LONG            status;
+    WCHAR           name[MAX_PACKAGE_NAME];
+    WCHAR           publisher[MAX_PACKAGE_PUBLISHER];
+    WCHAR           publisher_id[PUBLISHER_ID_LEN + 1];
+    WCHAR           family_name[MAX_PACKAGE_NAME + PUBLISHER_ID_LEN + 1];
+    WCHAR           full_name[MAX_PACKAGE_FULL_NAME];
+    WCHAR           app_id[MAX_PACKAGE_NAME];
+    WCHAR           aumid[MAX_PACKAGE_FULL_NAME + MAX_PACKAGE_NAME];
+    WCHAR           path[MAX_PATH];
+    PACKAGE_VERSION version;
+} package = { APPMODEL_ERROR_NO_PACKAGE };
+
+/* The value of one attribute of a config element, as UTF-16. The file is
+ * written by the title's build and carries no entity in any value read here,
+ * so looking for the attribute's name is enough. */
+static BOOL config_attribute( const char *element, const char *attribute, WCHAR *value, int count )
+{
+    size_t len = strlen( attribute );
+    const char *p;
+
+    for (p = element; (p = strstr( p, attribute )); p += len)
+    {
+        const char *start = p + len, *end;
+        int ret;
+
+        /* so that Name does not match the tail of another attribute's name */
+        if (p != element && p[-1] != ' ' && p[-1] != '\t' && p[-1] != '\r' && p[-1] != '\n') continue;
+        while (*start == ' ' || *start == '\t') start++;
+        if (*start++ != '=') continue;
+        while (*start == ' ' || *start == '\t') start++;
+        if (*start++ != '"') continue;
+        if (!(end = strchr( start, '"' ))) return FALSE;
+        if ((ret = MultiByteToWideChar( CP_UTF8, 0, start, end - start, value, count - 1 )) <= 0) return FALSE;
+        value[ret] = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* The thirteen characters a package family name ends in: the first 64 bits of
+ * the SHA-256 of the publisher, padded to 65, written in base32 over the
+ * digits and the letters that cannot be taken for one. */
+static void publisher_id( const WCHAR *publisher, WCHAR *id )
+{
+    static const WCHAR alphabet[] = L"0123456789abcdefghjkmnpqrstvwxyz";
+    hash_state state;
+    BYTE hash[32];
+    UINT64 bits = 0;
+    int i;
+
+    sha256_init( &state );
+    sha256_process( &state, (const unsigned char *)publisher, wcslen( publisher ) * sizeof(WCHAR) );
+    sha256_done( &state, hash );
+
+    for (i = 0; i < 8; i++) bits = (bits << 8) | hash[i];
+    for (i = 0; i < PUBLISHER_ID_LEN - 1; i++) id[i] = alphabet[(bits >> (59 - 5 * i)) & 0x1f];
+    id[PUBLISHER_ID_LEN - 1] = alphabet[(bits << 1) & 0x1f];
+    id[PUBLISHER_ID_LEN] = 0;
+}
+
+static BOOL WINAPI read_package_identity( INIT_ONCE *once, void *param, void **context )
+{
+    WCHAR path[MAX_PATH], exe[MAX_PATH], version[64];
+    char *config = NULL, *element = NULL;
+    const char *start, *end;
+    DWORD size, read = 0;
+    HANDLE file;
+    WCHAR *p;
+
+    if (!GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) )) return TRUE;
+    if (!(p = wcsrchr( path, '\\' ))) return TRUE;
+    *p++ = 0;
+    lstrcpyW( exe, p );
+    lstrcpyW( package.path, path );   /* the title's own directory is the package's root */
+    if (wcslen( path ) + ARRAY_SIZE(L"\\MicrosoftGame.config") > ARRAY_SIZE(path)) return TRUE;
+    wcscat( path, L"\\MicrosoftGame.config" );
+
+    if ((file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                             OPEN_EXISTING, 0, NULL )) == INVALID_HANDLE_VALUE) return TRUE;
+    size = GetFileSize( file, NULL );
+    if (size != INVALID_FILE_SIZE && size <= 0x10000 && (config = HeapAlloc( GetProcessHeap(), 0, size + 1 )))
+    {
+        if (!ReadFile( file, config, size, &read, NULL )) read = 0;
+        config[read] = 0;
+    }
+    CloseHandle( file );
+    if (!read) goto done;
+
+    if (!(start = strstr( config, "<Identity" ))) goto done;
+    if (!(end = strchr( start, '>' ))) goto done;
+    if (!(element = HeapAlloc( GetProcessHeap(), 0, end - start + 1 ))) goto done;
+    memcpy( element, start, end - start );
+    element[end - start] = 0;
+
+    if (!config_attribute( element, "Name", package.name, ARRAY_SIZE(package.name) )) goto done;
+    if (!config_attribute( element, "Publisher", package.publisher, ARRAY_SIZE(package.publisher) )) goto done;
+    if (config_attribute( element, "Version", version, ARRAY_SIZE(version) ))
+    {
+        p = version;
+        package.version.Major    = wcstol( p, &p, 10 ); if (*p == '.') p++;
+        package.version.Minor    = wcstol( p, &p, 10 ); if (*p == '.') p++;
+        package.version.Build    = wcstol( p, &p, 10 ); if (*p == '.') p++;
+        package.version.Revision = wcstol( p, &p, 10 );
+    }
+
+    publisher_id( package.publisher, package.publisher_id );
+    swprintf( package.family_name, ARRAY_SIZE(package.family_name), L"%s_%s",
+              package.name, package.publisher_id );
+    /* The resource id of a package built this way is empty, hence the two
+     * separators before the publisher. */
+    swprintf( package.full_name, ARRAY_SIZE(package.full_name), L"%s_%u.%u.%u.%u_%s__%s",
+              package.name, package.version.Major, package.version.Minor, package.version.Build,
+              package.version.Revision, architecture, package.publisher_id );
+
+    /* The application is the one whose executable is running, and failing
+     * that the first the title lists. */
+    for (start = config; (start = strstr( start, "<Executable" )); start = end)
+    {
+        WCHAR candidate[MAX_PATH], id[ARRAY_SIZE(package.app_id)];
+        BOOL running;
+        char *entry;
+
+        if (!(end = strchr( start, '>' ))) break;
+        if (!(entry = HeapAlloc( GetProcessHeap(), 0, end - start + 1 ))) break;
+        memcpy( entry, start, end - start );
+        entry[end - start] = 0;
+        running = config_attribute( entry, "Name", candidate, ARRAY_SIZE(candidate) ) && !wcsicmp( candidate, exe );
+        if (config_attribute( entry, "Id", id, ARRAY_SIZE(id) ) && (running || !package.app_id[0]))
+            lstrcpyW( package.app_id, id );
+        HeapFree( GetProcessHeap(), 0, entry );
+        if (running) break;
+    }
+    if (package.app_id[0])
+        swprintf( package.aumid, ARRAY_SIZE(package.aumid), L"%s!%s", package.family_name, package.app_id );
+
+    package.status = ERROR_SUCCESS;
+    TRACE( "the current package is %s\n", debugstr_w( package.full_name ) );
+
+done:
+    HeapFree( GetProcessHeap(), 0, element );
+    HeapFree( GetProcessHeap(), 0, config );
+    return TRUE;
+}
+
+static LONG package_identity(void)
+{
+    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
+
+    InitOnceExecuteOnce( &once, read_package_identity, NULL, NULL );
+    return package.status;
+}
+
+/* Reports one string of the identity the way these entry points all report
+ * one: a count in characters that takes in the terminator. */
+static LONG package_string( const WCHAR *value, UINT32 *length, WCHAR *buffer )
+{
+    UINT32 needed;
+    LONG status;
+
+    if (!length) return ERROR_INVALID_PARAMETER;
+    if ((status = package_identity())) return status;
+
+    needed = wcslen( value ) + 1;
+    if (!buffer || *length < needed)
+    {
+        *length = needed;
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+    lstrcpyW( buffer, value );
+    *length = needed;
+    return ERROR_SUCCESS;
+}
+
+/***********************************************************************
  *         GetCurrentApplicationUserModelId   (kernelbase.@)
  */
 LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentApplicationUserModelId( UINT32 *length, WCHAR *id )
 {
-    FIXME( "(%p %p): stub\n", length, id );
-    return APPMODEL_ERROR_NO_APPLICATION;
+    TRACE( "(%p %p)\n", length, id );
+
+    if (package_identity() || !package.aumid[0]) return APPMODEL_ERROR_NO_APPLICATION;
+    return package_string( package.aumid, length, id );
 }
 
 /***********************************************************************
@@ -1582,8 +1790,8 @@ LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentApplicationUserModelId( UINT32 *le
  */
 LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageFamilyName( UINT32 *length, WCHAR *name )
 {
-    FIXME( "(%p %p): stub\n", length, name );
-    return APPMODEL_ERROR_NO_PACKAGE;
+    TRACE( "(%p %p)\n", length, name );
+    return package_string( package.family_name, length, name );
 }
 
 
@@ -1592,8 +1800,8 @@ LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageFamilyName( UINT32 *length,
  */
 LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageFullName( UINT32 *length, WCHAR *name )
 {
-    FIXME( "(%p %p): stub\n", length, name );
-    return APPMODEL_ERROR_NO_PACKAGE;
+    TRACE( "(%p %p)\n", length, name );
+    return package_string( package.full_name, length, name );
 }
 
 
@@ -1602,8 +1810,42 @@ LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageFullName( UINT32 *length, W
  */
 LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageId( UINT32 *len, BYTE *buffer )
 {
-    FIXME( "(%p %p): stub\n", len, buffer );
-    return APPMODEL_ERROR_NO_PACKAGE;
+    UINT32 needed, name_len, publisher_len, publisher_id_len;
+    PACKAGE_ID *id = (PACKAGE_ID *)buffer;
+    LONG status;
+    WCHAR *p;
+
+    TRACE( "(%p %p)\n", len, buffer );
+
+    if (!len) return ERROR_INVALID_PARAMETER;
+    if ((status = package_identity())) return status;
+
+    name_len = (wcslen( package.name ) + 1) * sizeof(WCHAR);
+    publisher_len = (wcslen( package.publisher ) + 1) * sizeof(WCHAR);
+    publisher_id_len = (wcslen( package.publisher_id ) + 1) * sizeof(WCHAR);
+    needed = sizeof(PACKAGE_ID) + name_len + publisher_len + publisher_id_len;
+
+    if (!buffer || *len < needed)
+    {
+        *len = needed;
+        return ERROR_INSUFFICIENT_BUFFER;
+    }
+
+    /* The strings follow the structure, which points into them. */
+    memset( id, 0, sizeof(*id) );
+    id->processorArchitecture = PACKAGE_ARCHITECTURE;
+    id->version = package.version;
+    p = (WCHAR *)(id + 1);
+    id->name = p;
+    memcpy( p, package.name, name_len );
+    p += name_len / sizeof(WCHAR);
+    id->publisher = p;
+    memcpy( p, package.publisher, publisher_len );
+    p += publisher_len / sizeof(WCHAR);
+    id->publisherId = p;
+    memcpy( p, package.publisher_id, publisher_id_len );
+    *len = needed;
+    return ERROR_SUCCESS;
 }
 
 /***********************************************************************
@@ -1620,8 +1862,8 @@ LONG WINAPI GetCurrentPackageInfo( const UINT32 flags, UINT32 *buffer_size, BYTE
  */
 LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackagePath( UINT32 *length, WCHAR *path )
 {
-    FIXME( "(%p %p): stub\n", length, path );
-    return APPMODEL_ERROR_NO_PACKAGE;
+    TRACE( "(%p %p)\n", length, path );
+    return package_string( package.path, length, path );
 }
 
 
