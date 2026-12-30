@@ -31,6 +31,31 @@ present_contracts[] =
     { L"Windows.Foundation.UniversalApiContract", 10, },
 };
 
+/* A type is present when the runtime can produce its activation factory. A
+ * type that Wine implements without registering it as activatable is reported
+ * absent, which is still an answer a caller can act on, unlike being told that
+ * the query itself is not implemented. */
+static BOOLEAN is_type_present( HSTRING type_name )
+{
+    IActivationFactory *factory;
+
+    if (FAILED(RoGetActivationFactory( type_name, &IID_IActivationFactory, (void **)&factory ))) return FALSE;
+    IActivationFactory_Release( factory );
+    return TRUE;
+}
+
+/* Which members a type has cannot be told from its activation factory, and
+ * Wine keeps no metadata to read them from. A type that is not there has none
+ * of them, and a query naming no member asks after none. Past that the member
+ * is reported present, because Wine registers a runtime class when it
+ * implements it: a caller told a member is absent drops a feature that may
+ * well work, and one told the query is unimplemented stops altogether. */
+static HRESULT member_present( HSTRING type_name, HSTRING member_name, BOOLEAN *value )
+{
+    *value = member_name && is_type_present( type_name );
+    return S_OK;
+}
+
 static BOOLEAN is_api_contract_present( const HSTRING hname, unsigned int version )
 {
     const WCHAR *name = WindowsGetStringRawBuffer( hname, NULL );
@@ -145,12 +170,13 @@ DEFINE_IINSPECTABLE(api_information_statics, IApiInformationStatics, struct api_
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsTypePresent(
         IApiInformationStatics *iface, HSTRING type_name, BOOLEAN *value)
 {
-    FIXME("iface %p, type_name %s, value %p stub!\n", iface, debugstr_hstring(type_name), value);
+    TRACE("iface %p, type_name %s, value %p.\n", iface, debugstr_hstring(type_name), value);
 
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    *value = is_type_present( type_name );
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresent(
@@ -162,7 +188,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresent(
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_present( type_name, method_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresentWithArity(
@@ -176,7 +202,9 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresentWithArit
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    if (is_type_present( type_name )) return E_NOTIMPL;
+    *value = FALSE;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsEventPresent(
@@ -188,7 +216,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsEventPresent(
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_present( type_name, event_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsPropertyPresent(
@@ -200,7 +228,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsPropertyPresent(
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_present( type_name, property_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsReadOnlyPropertyPresent(
@@ -213,7 +241,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsReadOnlyPropertyPrese
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_present( type_name, property_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsWriteablePropertyPresent(
@@ -225,7 +253,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsWriteablePropertyPres
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_present( type_name, property_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsEnumNamedValuePresent(
@@ -257,13 +285,16 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsApiContractPresentByM
         IApiInformationStatics *iface, HSTRING contract_name, UINT16 major_version,
         UINT16 minor_version, BOOLEAN *value)
 {
-    FIXME("iface %p, contract_name %s, major_version %u, minor_version %u, value %p stub!\n", iface,
+    FIXME("iface %p, contract_name %s, major_version %u, minor_version %u, value %p semi-stub.\n", iface,
             debugstr_hstring(contract_name), major_version, minor_version, value);
 
     if (!contract_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    /* The table keeps no minor version, so a caller asking for one is
+     * answered on the major alone. */
+    *value = is_api_contract_present( contract_name, major_version );
+    return S_OK;
 }
 
 static const struct IApiInformationStaticsVtbl api_information_statics_vtbl =
