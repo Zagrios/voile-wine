@@ -129,8 +129,8 @@ static HRESULT WINAPI core_input_view_add_OcclusionsChanged(ICoreInputView *ifac
 static HRESULT WINAPI core_input_view_remove_OcclusionsChanged(ICoreInputView *iface,
                                                                EventRegistrationToken token)
 {
-    FIXME("iface %p, token %I64x stub!\n", iface, token.value);
-    return E_NOTIMPL;
+    FIXME("iface %p, token %I64x semi-stub!\n", iface, token.value);
+    return S_OK;
 }
 
 static HRESULT WINAPI core_input_view_GetCoreInputViewOcclusions(ICoreInputView *iface,
