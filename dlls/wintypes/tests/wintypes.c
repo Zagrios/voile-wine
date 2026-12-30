@@ -381,9 +381,7 @@ static void test_IApiInformationStatics(void)
 
     ret = TRUE;
     hr = IApiInformationStatics_IsMethodPresent(statics, str, NULL, &ret);
-    todo_wine
     ok(hr == S_OK, "IsMethodPresent failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsMethodPresent returned TRUE.\n");
 
     if (0) /* Crash on Windows */
@@ -394,7 +392,6 @@ static void test_IApiInformationStatics(void)
 
     ret = FALSE;
     hr = IApiInformationStatics_IsMethodPresent(statics, str, str2, &ret);
-    todo_wine
     ok(hr == S_OK, "IsMethodPresent failed, hr %#lx.\n", hr);
     todo_wine
     ok(ret == TRUE, "IsMethodPresent returned FALSE.\n");
@@ -405,23 +402,17 @@ static void test_IApiInformationStatics(void)
 
     ret = TRUE;
     hr = IApiInformationStatics_IsMethodPresentWithArity(statics, str, NULL, 1, &ret);
-    todo_wine
     ok(hr == S_OK, "IsMethodPresentWithArity failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsMethodPresentWithArity returned FALSE.\n");
 
     ret = TRUE;
     hr = IApiInformationStatics_IsMethodPresentWithArity(statics, str, str2, 0, &ret);
-    todo_wine
     ok(hr == S_OK, "IsMethodPresentWithArity failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsMethodPresentWithArity returned FALSE.\n");
 
     ret = TRUE;
     hr = IApiInformationStatics_IsMethodPresentWithArity(statics, str, str2, 2, &ret);
-    todo_wine
     ok(hr == S_OK, "IsMethodPresentWithArity failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsMethodPresentWithArity returned FALSE.\n");
 
     if (0) /* Crash on Windows */
@@ -432,7 +423,6 @@ static void test_IApiInformationStatics(void)
 
     ret = FALSE;
     hr = IApiInformationStatics_IsMethodPresentWithArity(statics, str, str2, 1, &ret);
-    todo_wine
     ok(hr == S_OK, "IsMethodPresentWithArity failed, hr %#lx.\n", hr);
     todo_wine
     ok(ret == TRUE, "IsMethodPresentWithArity returned FALSE.\n");
@@ -452,9 +442,7 @@ static void test_IApiInformationStatics(void)
 
     ret = TRUE;
     hr = IApiInformationStatics_IsEventPresent(statics, str, NULL, &ret);
-    todo_wine
     ok(hr == S_OK, "IsEventPresent failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsEventPresent returned FALSE.\n");
 
     if (0) /* Crash on Windows */
@@ -465,7 +453,6 @@ static void test_IApiInformationStatics(void)
 
     ret = FALSE;
     hr = IApiInformationStatics_IsEventPresent(statics, str, str2, &ret);
-    todo_wine
     ok(hr == S_OK, "IsEventPresent failed, hr %#lx.\n", hr);
     todo_wine
     ok(ret == TRUE, "IsEventPresent returned FALSE.\n");
@@ -485,9 +472,7 @@ static void test_IApiInformationStatics(void)
 
     ret = TRUE;
     hr = IApiInformationStatics_IsPropertyPresent(statics, str, NULL, &ret);
-    todo_wine
     ok(hr == S_OK, "IsPropertyPresent failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsPropertyPresent returned TRUE.\n");
 
     if (0) /* Crash on Windows */
@@ -498,7 +483,6 @@ static void test_IApiInformationStatics(void)
 
     ret = FALSE;
     hr = IApiInformationStatics_IsPropertyPresent(statics, str, str2, &ret);
-    todo_wine
     ok(hr == S_OK, "IsPropertyPresent failed, hr %#lx.\n", hr);
     todo_wine
     ok(ret == TRUE, "IsPropertyPresent returned FALSE.\n");
@@ -518,9 +502,7 @@ static void test_IApiInformationStatics(void)
 
     ret = TRUE;
     hr = IApiInformationStatics_IsReadOnlyPropertyPresent(statics, str, NULL, &ret);
-    todo_wine
     ok(hr == S_OK, "IsReadOnlyPropertyPresent failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsReadOnlyPropertyPresent returned TRUE.\n");
 
     if (0) /* Crash on Windows */
@@ -531,9 +513,7 @@ static void test_IApiInformationStatics(void)
 
     ret = TRUE;
     hr = IApiInformationStatics_IsReadOnlyPropertyPresent(statics, str, str2, &ret);
-    todo_wine
     ok(hr == S_OK, "IsReadOnlyPropertyPresent failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsReadOnlyPropertyPresent returned TRUE.\n");
 
     WindowsDeleteString(str2);
@@ -551,9 +531,7 @@ static void test_IApiInformationStatics(void)
 
     ret = TRUE;
     hr = IApiInformationStatics_IsWriteablePropertyPresent(statics, str, NULL, &ret);
-    todo_wine
     ok(hr == S_OK, "IsWriteablePropertyPresent failed, hr %#lx.\n", hr);
-    todo_wine
     ok(ret == FALSE, "IsWriteablePropertyPresent returned TRUE.\n");
 
     if (0) /* Crash on Windows */
@@ -564,7 +542,6 @@ static void test_IApiInformationStatics(void)
 
     ret = FALSE;
     hr = IApiInformationStatics_IsWriteablePropertyPresent(statics, str, str2, &ret);
-    todo_wine
     ok(hr == S_OK, "IsWriteablePropertyPresent failed, hr %#lx.\n", hr);
     todo_wine
     ok(ret == TRUE || broken(ret == FALSE) /* Win10 1507 */,

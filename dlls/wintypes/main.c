@@ -44,6 +44,16 @@ static BOOLEAN is_type_present( HSTRING type_name )
     return TRUE;
 }
 
+/* A member of a type the runtime cannot produce is absent along with it, which
+ * is an answer a caller can act on. Which members a type that is there has
+ * cannot be told from the activation factory alone, so that stays unanswered. */
+static HRESULT member_of_present_type( HSTRING type_name, BOOLEAN *value )
+{
+    if (is_type_present( type_name )) return E_NOTIMPL;
+    *value = FALSE;
+    return S_OK;
+}
+
 static BOOLEAN is_api_contract_present( const HSTRING hname, unsigned int version )
 {
     const WCHAR *name = WindowsGetStringRawBuffer( hname, NULL );
@@ -176,7 +186,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresent(
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_of_present_type( type_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresentWithArity(
@@ -190,7 +200,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresentWithArit
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_of_present_type( type_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsEventPresent(
@@ -202,7 +212,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsEventPresent(
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_of_present_type( type_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsPropertyPresent(
@@ -214,7 +224,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsPropertyPresent(
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_of_present_type( type_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsReadOnlyPropertyPresent(
@@ -227,7 +237,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsReadOnlyPropertyPrese
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_of_present_type( type_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsWriteablePropertyPresent(
@@ -239,7 +249,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsWriteablePropertyPres
     if (!type_name)
         return E_INVALIDARG;
 
-    return E_NOTIMPL;
+    return member_of_present_type( type_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsEnumNamedValuePresent(
