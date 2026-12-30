@@ -44,13 +44,15 @@ static BOOLEAN is_type_present( HSTRING type_name )
     return TRUE;
 }
 
-/* A member of a type the runtime cannot produce is absent along with it, which
- * is an answer a caller can act on. Which members a type that is there has
- * cannot be told from the activation factory alone, so that stays unanswered. */
-static HRESULT member_of_present_type( HSTRING type_name, BOOLEAN *value )
+/* Which members a type has cannot be told from its activation factory, and
+ * Wine keeps no metadata to read them from. A type that is not there has none
+ * of them, and a query naming no member asks after none. Past that the member
+ * is reported present, because Wine registers a runtime class when it
+ * implements it: a caller told a member is absent drops a feature that may
+ * well work, and one told the query is unimplemented stops altogether. */
+static HRESULT member_present( HSTRING type_name, HSTRING member_name, BOOLEAN *value )
 {
-    if (is_type_present( type_name )) return E_NOTIMPL;
-    *value = FALSE;
+    *value = member_name && is_type_present( type_name );
     return S_OK;
 }
 
@@ -186,7 +188,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresent(
     if (!type_name)
         return E_INVALIDARG;
 
-    return member_of_present_type( type_name, value );
+    return member_present( type_name, method_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresentWithArity(
@@ -200,7 +202,9 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresentWithArit
     if (!type_name)
         return E_INVALIDARG;
 
-    return member_of_present_type( type_name, value );
+    if (is_type_present( type_name )) return E_NOTIMPL;
+    *value = FALSE;
+    return S_OK;
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsEventPresent(
@@ -212,7 +216,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsEventPresent(
     if (!type_name)
         return E_INVALIDARG;
 
-    return member_of_present_type( type_name, value );
+    return member_present( type_name, event_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsPropertyPresent(
@@ -224,7 +228,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsPropertyPresent(
     if (!type_name)
         return E_INVALIDARG;
 
-    return member_of_present_type( type_name, value );
+    return member_present( type_name, property_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsReadOnlyPropertyPresent(
@@ -237,7 +241,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsReadOnlyPropertyPrese
     if (!type_name)
         return E_INVALIDARG;
 
-    return member_of_present_type( type_name, value );
+    return member_present( type_name, property_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsWriteablePropertyPresent(
@@ -249,7 +253,7 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsWriteablePropertyPres
     if (!type_name)
         return E_INVALIDARG;
 
-    return member_of_present_type( type_name, value );
+    return member_present( type_name, property_name, value );
 }
 
 static HRESULT STDMETHODCALLTYPE api_information_statics_IsEnumNamedValuePresent(
