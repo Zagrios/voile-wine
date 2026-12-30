@@ -3,6 +3,8 @@ IMPORTS = combase kernelbase
 
 SOURCES = \
 	classes.idl \
+	coreapplication.c \
+	datatransfermanager.c \
 	designmode.c \
 	main.c \
 	package.c
