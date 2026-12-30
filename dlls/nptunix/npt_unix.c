@@ -246,3 +246,301 @@ DECLSPEC_EXPORT const unixlib_entry_t __wine_unix_call_funcs[] = {
    npt_do_singleton_release,
    npt_do_alloc_obj_id,
 };
+
+#ifdef _WIN64
+#error "npt_unix.c is a 64-bit Linux unixlib"
+#endif
+
+/* ---------------------------------------------------------------------
+ * Wine New-WoW64 thunks (__wine_unix_call_wow64_funcs)
+ *
+ * 32-bit Windows PE DLLs (i386-windows d3d11.dll / dxgi.dll / d3d12.dll)
+ * pass structs whose pointer fields are 32-bit addresses while uint64_t
+ * fields remain 8-byte aligned (i686-w64-mingw32 ABI). Structs without
+ * pointers share identical layouts and dispatch directly to the 64-bit
+ * handlers above.
+ * --------------------------------------------------------------------- */
+
+#ifndef MAP_32BIT
+#define MAP_32BIT 0x40
+#endif
+
+struct wow64_npt_unix_connect_params {
+   uint32_t path;
+   int result_fd;
+};
+
+struct wow64_npt_unix_rw_params {
+   int fd;
+   uint32_t buf;
+   uint64_t size;
+   int64_t result;
+};
+
+struct wow64_npt_unix_mmap_params {
+   uint64_t size;
+   int fd;
+   uint32_t result_ptr;
+};
+
+struct wow64_npt_unix_munmap_params {
+   uint32_t addr;
+   uint32_t pad;
+   uint64_t size;
+};
+
+struct wow64_npt_unix_virtgpu_get_caps_params {
+   int fd;
+   uint32_t cap_set_id;
+   uint32_t cap_set_ver;
+   uint32_t capset;
+   uint32_t size;
+   int result;
+};
+
+struct wow64_npt_unix_virtgpu_map_params {
+   int fd;
+   uint32_t gem_handle;
+   uint64_t size;
+   uint32_t result_ptr;
+   uint32_t pad;
+};
+
+struct wow64_npt_unix_virtgpu_execbuffer_params {
+   int fd;
+   uint32_t flags;
+   uint32_t size;
+   uint32_t command;
+   uint32_t ring_idx;
+   int fence_fd;
+   int result;
+   uint32_t wait_for_fence;
+};
+
+struct wow64_npt_unix_singleton_acquire_params {
+   uint32_t device_out;
+   uint32_t won_creation;
+   uint32_t pad;
+};
+
+struct wow64_npt_unix_singleton_publish_params {
+   uint32_t device;
+   uint32_t success;
+   uint32_t pad;
+};
+
+struct wow64_npt_unix_singleton_release_params {
+   uint32_t device_out;
+   uint32_t pad0, pad1;
+};
+
+static NTSTATUS wow64_npt_do_connect(void *args)
+{
+   struct wow64_npt_unix_connect_params *p32 = args;
+   struct npt_unix_connect_params p64 = {
+      .path = (const char *)(uintptr_t)p32->path,
+      .result_fd = -1,
+   };
+   NTSTATUS st = npt_do_connect(&p64);
+   p32->result_fd = p64.result_fd;
+   return st;
+}
+
+static NTSTATUS wow64_npt_do_read(void *args)
+{
+   struct wow64_npt_unix_rw_params *p32 = args;
+   struct npt_unix_rw_params p64 = {
+      .fd = p32->fd,
+      .buf = (void *)(uintptr_t)p32->buf,
+      .size = p32->size,
+      .result = -1,
+   };
+   NTSTATUS st = npt_do_read(&p64);
+   p32->result = p64.result;
+   return st;
+}
+
+static NTSTATUS wow64_npt_do_write(void *args)
+{
+   struct wow64_npt_unix_rw_params *p32 = args;
+   struct npt_unix_rw_params p64 = {
+      .fd = p32->fd,
+      .buf = (void *)(uintptr_t)p32->buf,
+      .size = p32->size,
+      .result = -1,
+   };
+   NTSTATUS st = npt_do_write(&p64);
+   p32->result = p64.result;
+   return st;
+}
+
+static NTSTATUS wow64_npt_do_mmap(void *args)
+{
+   struct wow64_npt_unix_mmap_params *p32 = args;
+   static unsigned int cursor;
+   const uintptr_t limit = 0x100000000ULL;
+   const uintptr_t base = 0x80000000ULL, step = 0x04000000ULL;
+   const unsigned int slots = (0xE8000000ULL - base) / step;
+   unsigned int start;
+   void *r;
+
+   p32->result_ptr = 0;
+   if (!p32->size || p32->size >= limit)
+      return STATUS_SUCCESS;
+
+   r = mmap(NULL, p32->size, PROT_READ | PROT_WRITE,
+            MAP_SHARED | MAP_32BIT, p32->fd, 0);
+   if (r != MAP_FAILED && (!r || (uintptr_t)r > limit - p32->size)) {
+      munmap(r, p32->size);
+      r = MAP_FAILED;
+   } else if (r == MAP_FAILED && errno != ENOMEM && errno != EAGAIN) {
+      /* An invalid descriptor or protection failure cannot be fixed by
+       * searching a different address range. */
+      return STATUS_SUCCESS;
+   }
+   if (r == MAP_FAILED) {
+      /* Hints only. Start after the last successful slot and wrap once.
+       * The kernel may ignore a hint, so validate the entire returned span. */
+      start = __atomic_load_n(&cursor, __ATOMIC_RELAXED);
+      for (unsigned int i = 0; i < slots; ++i) {
+         const unsigned int slot = (start + i) % slots;
+         const uintptr_t hint = base + slot * step;
+         void *cand = mmap((void *)hint, p32->size, PROT_READ | PROT_WRITE,
+                           MAP_SHARED, p32->fd, 0);
+         if (cand == MAP_FAILED) {
+            if (errno != ENOMEM && errno != EAGAIN)
+               break;
+            continue;
+         }
+         if (cand && (uintptr_t)cand <= limit - p32->size) {
+            __atomic_store_n(&cursor, (slot + 1) % slots, __ATOMIC_RELAXED);
+            r = cand;
+            break;
+         }
+         munmap(cand, p32->size);
+      }
+      if (r == MAP_FAILED)
+         return STATUS_SUCCESS;
+   }
+   p32->result_ptr = (uint32_t)(uintptr_t)r;
+   return STATUS_SUCCESS;
+}
+
+static NTSTATUS wow64_npt_do_munmap(void *args)
+{
+   struct wow64_npt_unix_munmap_params *p32 = args;
+   if (p32->addr)
+      munmap((void *)(uintptr_t)p32->addr, p32->size);
+   return STATUS_SUCCESS;
+}
+
+static NTSTATUS wow64_npt_do_virtgpu_get_caps(void *args)
+{
+   struct wow64_npt_unix_virtgpu_get_caps_params *p32 = args;
+   struct npt_unix_virtgpu_get_caps_params p64 = {
+      .fd = p32->fd,
+      .cap_set_id = p32->cap_set_id,
+      .cap_set_ver = p32->cap_set_ver,
+      .capset = (void *)(uintptr_t)p32->capset,
+      .size = p32->size,
+      .result = -ENOSYS,
+   };
+   NTSTATUS st = npt_do_virtgpu_get_caps(&p64);
+   p32->result = p64.result;
+   return st;
+}
+
+static NTSTATUS wow64_npt_do_virtgpu_map(void *args)
+{
+   struct wow64_npt_unix_virtgpu_map_params *p32 = args;
+   struct npt_unix_virtgpu_map_params p64 = {
+      .fd = p32->fd,
+      .gem_handle = p32->gem_handle,
+      .size = p32->size,
+      .result_ptr = NULL,
+   };
+   NTSTATUS st = npt_do_virtgpu_map(&p64);
+   if (p64.result_ptr && (uintptr_t)p64.result_ptr + p32->size <= 0x100000000ULL)
+      p32->result_ptr = (uint32_t)(uintptr_t)p64.result_ptr;
+   else
+      p32->result_ptr = 0;
+   return st;
+}
+
+static NTSTATUS wow64_npt_do_virtgpu_execbuffer(void *args)
+{
+   struct wow64_npt_unix_virtgpu_execbuffer_params *p32 = args;
+   struct npt_unix_virtgpu_execbuffer_params p64 = {
+      .fd = p32->fd,
+      .flags = p32->flags,
+      .size = p32->size,
+      .command = (const void *)(uintptr_t)p32->command,
+      .ring_idx = p32->ring_idx,
+      .fence_fd = -1,
+      .result = -ENOSYS,
+      .wait_for_fence = p32->wait_for_fence,
+   };
+   NTSTATUS st = npt_do_virtgpu_execbuffer(&p64);
+   p32->fence_fd = p64.fence_fd;
+   p32->result = p64.result;
+   return st;
+}
+
+static NTSTATUS wow64_npt_do_singleton_acquire(void *args)
+{
+   struct wow64_npt_unix_singleton_acquire_params *p32 = args;
+   struct npt_unix_singleton_acquire_params p64 = { 0 };
+   NTSTATUS st = npt_do_singleton_acquire(&p64);
+   p32->device_out = (uint32_t)(uintptr_t)p64.device_out;
+   p32->won_creation = p64.won_creation;
+   return st;
+}
+
+static NTSTATUS wow64_npt_do_singleton_publish(void *args)
+{
+   struct wow64_npt_unix_singleton_publish_params *p32 = args;
+   struct npt_unix_singleton_publish_params p64 = {
+      .device = (void *)(uintptr_t)p32->device,
+      .success = p32->success,
+   };
+   return npt_do_singleton_publish(&p64);
+}
+
+static NTSTATUS wow64_npt_do_singleton_release(void *args)
+{
+   struct wow64_npt_unix_singleton_release_params *p32 = args;
+   struct npt_unix_singleton_release_params p64 = { 0 };
+   NTSTATUS st = npt_do_singleton_release(&p64);
+   p32->device_out = (uint32_t)(uintptr_t)p64.device_out;
+   return st;
+}
+
+DECLSPEC_EXPORT const unixlib_entry_t __wine_unix_call_wow64_funcs[] = {
+   wow64_npt_do_connect,
+   wow64_npt_do_read,
+   wow64_npt_do_write,
+   npt_do_close,
+   npt_do_receive_fd,
+   wow64_npt_do_mmap,
+   wow64_npt_do_munmap,
+   npt_do_wait_fd,
+   npt_do_wsi_init,
+   npt_do_wsi_present,
+   npt_do_wsi_destroy,
+   npt_do_wsi_drain,
+   npt_do_virtgpu_open,
+   npt_do_virtgpu_getparam,
+   wow64_npt_do_virtgpu_get_caps,
+   npt_do_virtgpu_context_init,
+   npt_do_virtgpu_create_blob,
+   wow64_npt_do_virtgpu_map,
+   wow64_npt_do_virtgpu_execbuffer,
+   npt_do_virtgpu_gem_close,
+   npt_do_virtgpu_prime_handle_to_fd,
+   npt_do_enumerate_outputs,
+   npt_do_dup,
+   wow64_npt_do_singleton_acquire,
+   wow64_npt_do_singleton_publish,
+   wow64_npt_do_singleton_release,
+   npt_do_alloc_obj_id,
+};

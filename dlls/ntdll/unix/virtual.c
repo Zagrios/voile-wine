@@ -3164,8 +3164,14 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
             if (map_file_into_view( view, shared_fd, sec[i].VirtualAddress, map_size, pos,
                                     VPROT_COMMITTED | VPROT_READ | VPROT_WRITE, FALSE ) != STATUS_SUCCESS)
             {
-                ERR_(module)( "Could not map %s shared section %.8s\n", debugstr_us(nt_name), sec[i].Name );
-                goto done;
+                WARN_(module)( "Could not map %s shared section %.8s as MAP_SHARED (16K host page conflict), falling back to private copy\n",
+                               debugstr_us(nt_name), sec[i].Name );
+                if (map_file_into_view( view, shared_fd, sec[i].VirtualAddress, map_size, pos,
+                                        VPROT_COMMITTED | VPROT_READ | VPROT_WRITECOPY, FALSE ) != STATUS_SUCCESS)
+                {
+                    ERR_(module)( "Could not map %s shared section %.8s\n", debugstr_us(nt_name), sec[i].Name );
+                    goto done;
+                }
             }
 
             /* check if the import directory falls inside this section */
