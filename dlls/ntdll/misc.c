@@ -231,6 +231,28 @@ void * __cdecl _lfind( const void *key, const void *base, unsigned int *nmemb,
 }
 
 /******************************************************************************
+ *                  NtQueryWnfStateData   (NTDLL.@)
+ *
+ * The Windows Notification Facility is not implemented. A caller that reads a
+ * state name the system always publishes on Windows takes a failure as fatal
+ * and fails fast, so report success with no data: the state exists and has
+ * nothing in it, which such a caller handles.
+ */
+NTSTATUS WINAPI NtQueryWnfStateData( const void *state_name, const void *type_id, const void *scope,
+                                     ULONG *change_stamp, void *buffer, ULONG *buffer_size )
+{
+    FIXME( "state_name %p, type_id %p, scope %p, change_stamp %p, buffer %p, buffer_size %p stub!\n",
+           state_name, type_id, scope, change_stamp, buffer, buffer_size );
+
+    if (change_stamp) *change_stamp = 0;
+    /* Keeps the size the caller asked for and clears the data: a caller that
+     * checks the size it gets back against the one it asked for treats any
+     * other size as a broken system and fails fast. */
+    if (buffer && buffer_size) memset( buffer, 0, *buffer_size );
+    return STATUS_SUCCESS;
+}
+
+/******************************************************************************
  *                  WinSqmEndSession   (NTDLL.@)
  */
 NTSTATUS WINAPI WinSqmEndSession(HANDLE session)
