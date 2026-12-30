@@ -26,6 +26,7 @@ import "windows.storage.idl";
 import "windows.system.idl";
 import "windows.applicationmodel.idl";
 import "windows.applicationmodel.core.idl";
+import "windows.applicationmodel.datatransfer.idl";
 
 namespace Windows.ApplicationModel {
     runtimeclass Package;
@@ -34,4 +35,8 @@ namespace Windows.ApplicationModel {
 
 namespace Windows.ApplicationModel.Core {
     runtimeclass CoreApplication;
+}
+
+namespace Windows.ApplicationModel.DataTransfer {
+    runtimeclass DataTransferManager;
 }

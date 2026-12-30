@@ -181,6 +181,7 @@ SOURCES = \
 	d3dx9shape.h \
 	d3dx9tex.h \
 	d3dx9xof.h \
+	datatransfermanagerinterop.idl \
 	davclnt.h \
 	dbccmd.idl \
 	dbcses.idl \
