@@ -42,6 +42,8 @@ static BOOL32 (*p_client_rect)(unsigned int window_id, int *x, int *y, unsigned 
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
+/* Protected by g_lock. Only non-latch pacing waits on in_flight. */
+static unsigned int g_present_waiters;
 
 #define NPT_WSI_MAX_STATES 16
 
@@ -151,7 +153,8 @@ static void on_presented(unsigned int buffer_id, uint64_t serial, uint64_t prese
       s->stat_presented++;
       if (s->in_flight) {
          s->in_flight--;
-         pthread_cond_broadcast(&g_cond);
+         if (!s->in_flight && g_present_waiters)
+            pthread_cond_broadcast(&g_cond);
       }
    }
    pthread_mutex_unlock(&g_lock);
@@ -335,8 +338,10 @@ static bool pace_wait(struct wsi_state *s, uint64_t handle, bool latch)
    deadline_in_ms(&deadline, 100);
    pthread_mutex_lock(&g_lock);
    w0 = now_ns();
+   if (!latch) g_present_waiters++;
    while (s->handle == handle && (latch ? s->latch_serial : s->in_flight) && !timedout)
       timedout = pthread_cond_timedwait(&g_cond, &g_lock, &deadline) == ETIMEDOUT;
+   if (!latch) g_present_waiters--;
    if ((ours = s->handle == handle)) {
       if (timedout) s->stat_pace_timeouts++;
       s->stat_pace_ns += now_ns() - w0;
