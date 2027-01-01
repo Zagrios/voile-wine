@@ -416,7 +416,16 @@ NTSTATUS npt_do_wsi_present(void *args)
       pthread_mutex_unlock(&g_lock);
       if (!p_send(WSD_PRESENT_REGION, &r, sizeof(r), -1)) {
          pthread_mutex_lock(&g_lock);
-         s->latch_serial = 0;
+         /* No complete request reached wsd. Undo only our reservation,
+          * provided the slot still belongs to this swapchain. */
+         if (s->handle == p->wsi) {
+            if (s->in_flight) s->in_flight--;
+            if (s->latch_serial == pr.serial) s->latch_serial = 0;
+            /* Balance the guest's image reservation through the regular
+             * drain path. Never signal GPU fence completion here. */
+            s->released[p->image_index]++;
+            pthread_cond_broadcast(&g_cond);
+         }
          pthread_mutex_unlock(&g_lock);
          return STATUS_SUCCESS;
       }
